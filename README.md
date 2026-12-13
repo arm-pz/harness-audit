@@ -38,6 +38,8 @@ Writing a new setup, rules, map sections or guardrails for a named problem area 
 npx skills add arm-pz/harness-audit --skill harness-audit
 ```
 
+Also on ClawHub: https://clawhub.ai/arm-pz/skills/harness-audit
+
 Or copy `skills/harness-audit/` into your agent's skills directory (`.claude/skills/`, `.agents/skills/`, `.cursor/skills/` or `.qoder/skills/`). With Claude Code plugins, `.claude-plugin/plugin.json` makes the repo installable as a plugin.
 
 ## Structure
