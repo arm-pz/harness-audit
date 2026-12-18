@@ -1,6 +1,6 @@
 # The six checks
 
-Each check has a pass condition, what counts as evidence, and the fix to propose. A check passes when it produces no finding above `trial-remove` and had something to examine; one with nothing to examine is INCONCLUSIVE (see Scoring).
+Each check has a pass condition, what counts as evidence, and the fix to propose. Whether a check passes, fails or is INCONCLUSIVE is decided by the one rule under Scoring.
 
 ## 1. Missed corrections → `add-rule` or `enforce`
 
@@ -59,8 +59,17 @@ Source: instruction files vs the repo.
 
 ## Scoring
 
-One point per check with no finding at `delete`, `enforce`, `add-rule`, `merge` or `remove-tool` level. `trial-remove` findings do not cost a point; a `handoff` finding costs the point of the check that raised it. Report the score as x/6 and never round up.
+Each check ends in exactly one state:
 
-A check that had nothing to examine is INCONCLUSIVE, never a pass, and earns no point: check 1 with fewer than 2 sessions, checks 2 and 5 with no rules, check 3 with no instruction files, check 4 with no MCP servers or skills, or with usage not checked and no overlap found, check 6 with no references to verify. Report it as `x/6 (n inconclusive)` and list each one under "Not checked" with its reason.
+- **Fail:** it raised a finding at `delete`, `enforce`, `add-rule`, `merge`, `remove-tool` or `handoff` level. A `trial-remove` finding does not fail it.
+- **Inconclusive:** no failing finding, but it had nothing to examine:
+  - check 1: fewer than 2 sessions mined;
+  - checks 2 and 5: no rules anywhere, meaning no instruction files (CLAUDE.md, AGENTS.md and the others the inventory lists, whose lines are rules too) and no `.claude/rules` files;
+  - check 3: no instruction files;
+  - check 4: no MCP servers and no skills, or usage not checked (fewer than 2 sessions) and no static overlap found;
+  - check 6: no instruction files, or none of them names a path, command, package or env var to verify.
+- **Pass:** neither of the above.
+
+The score is the number of passing checks: report it as `x/6 (n inconclusive)`, never rounded up, and list each inconclusive check under "Not checked" with its reason.
 
 Compute the score with `scripts/score.py` rather than by hand: it derives these conditions from `inventory.json` and `sessions.json`, and a findings file can add an inconclusive reason (check 6 with only generated paths named, say) but never clear one it derived.

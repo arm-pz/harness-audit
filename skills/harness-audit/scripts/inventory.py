@@ -21,6 +21,10 @@ INSTRUCTION_NAMES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md",
                      ".cursorrules", ".windsurfrules", "copilot-instructions.md"}
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv",
              "venv", "__pycache__", ".next", "target", "vendor"}
+# Inside .claude/skills, rules, commands and agents a folder may be named build, dist or bin,
+# so only these are skipped there.
+HARNESS_SKIP_DIRS = {".git", "node_modules"}
+MAX_DEPTH = 12
 
 
 def line_count(path: Path) -> int:
@@ -45,10 +49,13 @@ class Scope:
                     return True
             except ValueError:  # different drives on Windows
                 continue
-        entry = {"path": str(path), "target": real, "reason": "symlink target outside scope"}
+        self.skip(path, "symlink target outside scope")
+        return False
+
+    def skip(self, path, reason: str):
+        entry = {"path": str(path), "target": os.path.realpath(path), "reason": reason}
         if entry not in self.skipped:
             self.skipped.append(entry)
-        return False
 
 
 def walk(root: Path, scope: Scope, max_depth: int = 6):
@@ -78,32 +85,47 @@ def find_files(folder: Path, name_or_suffix: str, scope: Scope):
 
     Path.rglob does not follow symlinked folders, and `npx skills add` installs each skill into
     .claude/skills as a symlink to .agents/skills/<name>, so rglob would count those skills as 0.
-    A folder or file is checked against the scope before it is entered or read, and each real
-    folder is visited once, so a symlink loop cannot recurse forever.
+    A folder or file is checked against the scope before it is entered or read. A folder is not
+    entered again from inside itself, so a symlink loop stops, but two links to the same skill
+    are both listed, because the agent loads it under both names. Broken links are skipped.
     """
-    if not scope.allows(folder):
+    if not folder.is_dir() or not scope.allows(folder):
         return []
-    seen, found = set(), []
-    for current, dirs, files in os.walk(folder, followlinks=True):
+    found = []
+
+    def wanted(name: str) -> bool:
+        return name == name_or_suffix or (name_or_suffix.startswith(".") and name.endswith(name_or_suffix))
+
+    def visit(current: Path, ancestors: frozenset, depth: int):
         real = os.path.realpath(current)
-        if real in seen:
-            dirs[:] = []
-            continue
-        seen.add(real)
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and scope.allows(Path(current) / d))
-        for f in files:
-            if f == name_or_suffix or (name_or_suffix.startswith(".") and f.endswith(name_or_suffix)):
-                path = Path(current) / f
-                if scope.allows(path):
-                    found.append(path)
+        if real in ancestors or depth > MAX_DEPTH:
+            return
+        ancestors = ancestors | {real}
+        try:
+            names = sorted(os.listdir(current))
+        except OSError:
+            return
+        for name in names:
+            path = current / name
+            if path.is_symlink() and not path.exists():
+                scope.skip(path, "broken symlink")
+                continue
+            if path.is_dir():
+                if name not in HARNESS_SKIP_DIRS and scope.allows(path):
+                    visit(path, ancestors, depth + 1)
+            elif wanted(name) and scope.allows(path):
+                found.append(path)
+
+    visit(folder, frozenset(), 0)
     return sorted(found)
 
 
 def file_entry(path: Path, base: Path):
-    """A listed file; linked_to names where it really lives when a symlink takes it outside base."""
+    """A listed file; linked_to names where it really lives when any symlink on its path moves it."""
     entry = {"path": str(path), "lines": line_count(path)}
-    real, real_base = os.path.realpath(path), os.path.realpath(base)
-    if os.path.commonpath([real, real_base]) != real_base:
+    real = os.path.realpath(path)
+    unlinked = os.path.join(os.path.realpath(base), os.path.relpath(path, base))
+    if os.path.normcase(real) != os.path.normcase(unlinked):
         entry["linked_to"] = real
     return entry
 

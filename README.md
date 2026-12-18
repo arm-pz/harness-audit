@@ -24,9 +24,9 @@ Ask it things like:
 | Unenforced prose | MUST/NEVER rules nothing checks | The smallest hook, lint rule or test that does |
 | Drift | Paths, commands and packages named in docs that don't exist | Corrected line |
 
-The report ends with a score out of 6, what was kept on purpose, and what wasn't checked.
+The report ends with a score out of 6 that counts only checks with something to examine (`x/6 (n inconclusive)`, computed by `score.py`), what was kept on purpose, and what wasn't checked.
 
-Two scripts do the deterministic work: `inventory.py` lists the harness, and `mine_sessions.py` clusters correction-style messages and counts tool calls from `~/.claude/projects/`. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. Both use the Python standard library only.
+Three scripts do the deterministic work: `inventory.py` lists the harness, following symlinks only within the project, `~/.claude` and `~/.agents`; `mine_sessions.py` clusters correction-style messages and counts tool calls from `~/.claude/projects/`; `score.py` turns findings into the score. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. All three use the Python standard library only.
 
 ## Not for
 
@@ -58,10 +58,13 @@ harness-audit/
 │       │   └── checks.md         # thresholds, evidence and fix per check
 │       └── scripts/
 │           ├── inventory.py
-│           └── mine_sessions.py
+│           ├── mine_sessions.py
+│           └── score.py
 └── tests/
     ├── evals.json
-    └── test-cases.md
+    ├── test-cases.md
+    ├── test_inventory.py     # symlinks, scope, edge cases
+    └── test_score.py         # pass / fail / inconclusive
 ```
 
 ## Credits
@@ -69,6 +72,8 @@ harness-audit/
 The six practices come from u/Marmelab's r/ClaudeAI post "How to build a harness that actually improves your agent", a review of 57 publications on coding-agent harnesses.
 
 ## Test results
+
+Version 0.1.1: `python -m unittest discover -s tests` runs 23 tests, all passing (16 inventory, 7 scoring). The inventory tests cover symlinked skills, scope limits and the edge cases from review; the scoring tests cover empty inventories and skipped session mining. Trigger cases are unchanged from 0.1.0.
 
 Version 0.1.0: script tests pass on fixture repos and sessions (inventory totals, repeated-correction clustering, skip on missing sessions, secret masking); 10 trigger cases judged by hand from the descriptions, not run in a live agent.
 
