@@ -5,14 +5,21 @@ Usage: python inventory.py <project-root> [--no-user]
 
 Finds instruction files, .claude/ rules, settings, hooks, MCP servers,
 skills, commands and agents, in the project and (unless --no-user) in
-~/.claude. Read-only. Standard library only.
+~/.claude. Also estimates always-loaded (evergreen) tokens and whether
+the skill catalog is a flat list over the size threshold. Read-only.
+Standard library only.
 """
 import json
 import sys
 from pathlib import Path
 
-INSTRUCTION_NAMES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md",
-                     ".cursorrules", ".windsurfrules", "copilot-instructions.md"}
+from common import (
+    INSTRUCTION_NAMES,
+    build_reports,
+    estimate_tokens,
+    iter_skill_files,
+    mcp_entry_text,
+)
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv",
              "venv", "__pycache__", ".next", "target", "vendor"}
 
@@ -60,9 +67,18 @@ def hooks_from(settings: dict, source: str):
 
 def mcp_from(config: dict, source: str):
     servers = (config or {}).get("mcpServers") or {}
-    return [{"source": source, "name": name,
-             "command": (spec or {}).get("command") or (spec or {}).get("url", "")}
-            for name, spec in servers.items()]
+    out = []
+    for name, spec in servers.items():
+        spec = spec if isinstance(spec, dict) else {}
+        text = mcp_entry_text(name, spec)
+        out.append({
+            "source": source,
+            "name": name,
+            "command": spec.get("command") or spec.get("url", ""),
+            "chars": len(text),
+            "tokens": estimate_tokens(text),
+        })
+    return out
 
 
 def scan_claude_dir(base: Path, label: str, report: dict, root: Path):
@@ -84,10 +100,8 @@ def scan_claude_dir(base: Path, label: str, report: dict, root: Path):
         if folder.is_dir():
             for f in sorted(folder.rglob("*.md")):
                 report[kind].append({"path": str(f), "lines": line_count(f)})
-    skills = base / "skills"
-    if skills.is_dir():
-        for f in sorted(skills.rglob("SKILL.md")):
-            report["skills"].append({"path": str(f), "lines": line_count(f)})
+    for f in iter_skill_files(base):
+        report["skills"].append({"path": str(f), "lines": line_count(f)})
 
 
 def main() -> int:
@@ -131,12 +145,22 @@ def main() -> int:
             report["mcp_servers"].extend(mcp_from(proj, "user:.claude.json(project)"))
 
     report["instruction_files"].sort(key=lambda x: -x["lines"])
+    evergreen, skill_catalog, _catalog = build_reports(
+        root,
+        report["instruction_files"],
+        report["rules"],
+        [item["path"] for item in report["skills"]],
+        report["mcp_servers"],
+    )
+    report["evergreen"] = evergreen
+    report["skill_catalog"] = skill_catalog
     report["totals"] = {
         "instruction_lines": sum(max(f["lines"], 0) for f in report["instruction_files"]),
         "rule_lines": sum(max(f["lines"], 0) for f in report["rules"]),
         "hooks": len(report["hooks"]),
         "mcp_servers": len(report["mcp_servers"]),
         "skills": len(report["skills"]),
+        "evergreen_tokens": evergreen["total_tokens"],
     }
     json.dump(report, sys.stdout, indent=2)
     print()

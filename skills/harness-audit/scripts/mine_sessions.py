@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Mine Claude Code session transcripts for repeated corrections and tool use.
 
-Usage: python mine_sessions.py <project-root> [--sessions-dir DIR] [--top N]
+Usage: python mine_sessions.py <project-root> [--sessions-dir DIR] [--top N] [--no-user]
 
 Reads ~/.claude/projects/<encoded-project-path>/*.jsonl by default.
 Prints JSON: correction clusters (candidates only; a human or agent must
-judge them) and tool-call counts by name. Examples are masked for
-common secret shapes (API keys, tokens, JWTs, passwords, emails). Read-only. Standard library only.
+judge them), tool-call counts by name, and Skill-tool invocations by
+skill. Examples are masked for common secret shapes (API keys, tokens,
+JWTs, passwords, emails). Read-only. Standard library only.
 """
 import json
 import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+from common import catalog_for, invocation_report, skill_name_from_input
 
 CUE = re.compile(
     r"^\s*(no\b|nope|don'?t|do not|stop|wrong|that'?s not|not what|"
@@ -104,6 +107,7 @@ def main() -> int:
         sessions_dir = Path(argv[argv.index("--sessions-dir") + 1]).expanduser()
     if "--top" in argv:
         top = int(argv[argv.index("--top") + 1])
+    include_user = "--no-user" not in argv
 
     files = sorted(sessions_dir.glob("*.jsonl")) if sessions_dir.is_dir() else []
     result = {"sessions_dir": str(sessions_dir), "sessions": len(files),
@@ -111,11 +115,15 @@ def main() -> int:
               "clusters": [], "tool_calls": {}}
     if not files:
         result["note"] = "no session transcripts found; correction mining skipped"
+        result["skill_invocations"] = invocation_report(
+            0, [], {},
+            skipped_reason="no session transcripts found; skill-invocation check did not run",
+        )
         json.dump(result, sys.stdout, indent=2)
         print()
         return 0
 
-    candidates, tools = [], Counter()
+    candidates, tools, skill_calls = [], Counter(), []
     for f in files:
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -123,10 +131,18 @@ def main() -> int:
                     rec = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(rec, dict):
+                    continue
                 if rec.get("type") == "assistant":
                     for c in (rec.get("message") or {}).get("content") or []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
-                            tools[c.get("name", "?")] += 1
+                            name = c.get("name") or "?"
+                            tools[name] += 1
+                            if name == "Skill":
+                                skill_calls.append({
+                                    "name": skill_name_from_input(c.get("input")),
+                                    "session": f.stem,
+                                })
                     continue
                 text = user_text(rec)
                 if text is None:
@@ -152,6 +168,8 @@ def main() -> int:
     ranked.sort(key=lambda r: (r["repeated"], r["count"], r["sessions"]), reverse=True)
     result["clusters"] = ranked[:top]
     result["tool_calls"] = dict(tools.most_common())
+    _evergreen, _skill_catalog, catalog = catalog_for(root, include_user)
+    result["skill_invocations"] = invocation_report(len(files), skill_calls, catalog)
     json.dump(result, sys.stdout, indent=2)
     print()
     return 0

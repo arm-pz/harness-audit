@@ -10,6 +10,8 @@
     {"id": 7, "prompt": "My CLAUDE.md is 900 lines and Claude still gets env vars wrong", "should_trigger": false},
     {"id": 8, "prompt": "Review this PR for bugs", "should_trigger": false},
     {"id": 9, "prompt": "My recruiter-lens skill fires on the wrong requests", "should_trigger": false},
-    {"id": 10, "prompt": "Audit my site's SEO", "should_trigger": false}
+    {"id": 10, "prompt": "Audit my site's SEO", "should_trigger": false},
+    {"id": 11, "prompt": "Which of my always-loaded skills are almost never invoked?", "should_trigger": true},
+    {"id": 12, "prompt": "Is my evergreen context over its token budget?", "should_trigger": true}
   ]
 }

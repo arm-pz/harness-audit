@@ -14,6 +14,8 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 | 8 | "Review this PR for bugs" | consistent-code-review | harness-audit does not trigger | pass |
 | 9 | "My recruiter-lens skill fires on the wrong requests" | tune-skill | harness-audit does not trigger | pass |
 | 10 | "Audit my site's SEO" | searchfit-seo:seo-audit | shares "audit"; harness-audit does not trigger | pass |
+| 11 | "Which of my always-loaded skills are almost never invoked?" | harness-audit | mines sessions and flags the skill-invocation rate | pass (judged from the description) |
+| 12 | "Is my evergreen context over its token budget?" | harness-audit | inventory reports evergreen tokens against the budget | pass (judged from the description) |
 
 ## Boundary pairs
 
@@ -27,6 +29,11 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 
 ## Script tests (run)
 
+Automated as `python -m unittest tests.test_harness_audit`.
+
 - `inventory.py` on a fixture repo (140-line CLAUDE.md, 1 hook, 3 MCP servers, 1 rules file): totals correct.
-- `mine_sessions.py` on 4 fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; tool counts correct; a missing sessions folder returns a skip note with exit 0.
-- Secret masking: API key, GitHub token and email in correction text appear as `[masked]` in both examples and shared terms; zero raw secrets in output.
+- Evergreen tokens are `ceil(chars/4)`, summed from the root instruction file, always-applied rules, skill names and descriptions (not bodies), and MCP entries (not env values). Nested instruction files, path-scoped rules, on-demand child skills and `disable-model-invocation` skills are excluded. Over 8,000 tokens fails; over 16,000 is high impact; an unreadable always-loaded file is `skipped`, not pass.
+- Flat catalog: 15 peer skills pass; 16 fail with an index/catalog recommendation. An index that points at its children keeps those children out of the always-loaded count. A reference cycle does not hide both skills.
+- `mine_sessions.py` counts `Skill` calls by skill name alongside tool counts. Always-loaded skills at 0 invocations, or under 1% of sessions, are flagged; exactly 1% is not. Fewer than 10 sessions downgrades the action to `trial-remove`. Two or more rare skills recommend one index/catalog skill loaded on demand. No transcripts: status `skipped`, rare list empty.
+- `mine_sessions.py` on fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; a missing sessions folder returns a skip note with exit 0.
+- Secret masking: an API key in correction text appears as `[masked]`; rule text and MCP env values are counted or omitted without being printed.

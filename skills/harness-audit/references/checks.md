@@ -20,22 +20,36 @@ Source: instruction files + `sessions.json`.
 - `trial-remove`: no correction in the mined sessions relates to it and it is not a hard constraint (security, data loss, compliance). Propose removing it for a set period and re-running the audit.
 - Keep, and list under "Kept on purpose", any rule guarding against an irreversible action even without session evidence.
 
-## 3. Instruction file size → `merge` or move
+## 3. Instruction file size and evergreen token budget → `merge` or move
 
-Source: `inventory.json` line counts.
+Source: `inventory.json` line counts and `evergreen`. Report this finding as `[check: evergreen-budget]` when the token budget is what failed. A line-count finding stays `[check: file-size]`.
 
 - Main instruction file (CLAUDE.md or AGENTS.md at the root) over **~100 lines** is a finding. Over 200 is high impact.
-- The fix is to keep the main file as a map: project purpose, commands, where things live, and pointers to topic files (`docs/`, `.claude/rules/`) loaded only when relevant.
+- Evergreen tokens are `ceil(chars/4)` across four always-loaded categories, reported separately and as `evergreen.total_tokens`:
+  - **Root instruction file.** Project-root instruction files, plus `~/.claude/CLAUDE.md` when user config is in scope. Nested instruction files are conditional and are listed under `evergreen.excluded`, not in the total.
+  - **Always-applied rule files.** The whole file counts. A rule with `paths` or `globs`, or with `alwaysApply: false`, is conditional and excluded. `alwaysApply: true` stays evergreen even when it also has globs.
+  - **Always-loaded skill names and descriptions.** Only the frontmatter `name` and `description`. The skill body is loaded on invocation and does not count. A skill with `disable-model-invocation: true` is excluded.
+  - **MCP server entries.** Name, command, args, url and type. Env values are credentials, not model context: they are neither counted nor printed.
+- The budget is **8,000** tokens. A total over 8,000 is a finding (`action: merge`). A total over **16,000** is high impact. Exactly 8,000 is inside the budget. Cite each category's tokens and the total against the budget.
+- The fix is the same shape as the line-count fix: keep the root file as a map (project purpose, commands, where things live, pointers to topic files loaded only when relevant), path-scope rules that do not have to be on every turn, and move skill descriptions behind an index loaded on demand.
 - Flag nested instruction files that repeat the root file.
+- `evergreen.status` of `skipped` means a file that might be always loaded could not be read, so the budget was not measured. Skipped is not a pass. Check 3 does not earn its point.
 
-## 4. Tool and skill load → `remove-tool`
+## 4. Tool and skill load → `remove-tool` or `merge`
 
-Source: `inventory.json` MCP servers and skills, `sessions.json` tool counts.
+Source: `inventory.json` MCP servers, skills and `skill_catalog`; `sessions.json` tool counts and `skill_invocations`.
 
 - An MCP server whose tools were never called in the mined sessions is a candidate for removal or for loading only in the projects that use it.
 - Two tools or skills that do the same job: propose keeping the one used more.
 - A skill whose description overlaps another's: hand off to `tune-skill` rather than rewriting it here.
-- If fewer than ~10 sessions were mined, downgrade every `remove-tool` to `trial-remove`; the sample is too small.
+- **Skill-invocation rate** (`[check: skill-invocation-rate]`). `mine_sessions.py` counts each Claude Code `Skill` tool call and the skill it named (`input.skill`, else `input.name` / `input.skill_name`, else a leading `/skill` command). `plugin:name` and a different capitalisation count as that catalog skill. Always-loaded skills with **0 invocations**, or invoked in **under 1%** of mined sessions (`sessions_hit / sessions < 0.01`; exactly 1% stays), are a finding. The rate is sessions that called the skill, not call count, so five calls in one session are still one session. On-demand children and `disable-model-invocation` skills are not always loaded and are not flagged for being rare.
+  - **10 or more** sessions: `action: remove-tool`.
+  - **Fewer than 10** sessions: `action: trial-remove`. The sample is too small for the same downgrade the MCP rule uses.
+  - **Two or more** rare always-loaded skills are a cluster. Recommend collapsing them into one index/catalog skill whose children load on demand. Use `skill_invocations.cluster_recommendation` and name the skills.
+- **Flat catalog** (`[check: flat-catalog]`). More than **15** always-loaded skills is a finding (`action: merge`). Fifteen is the median catalog size after Perplexity split a flat list of 41. A flat peer list gets the recommendation to group them under index/catalog skills that point at child skills loaded on demand, so only the index name and description stay evergreen. The same threshold applies when an index exists but more than 15 skills are still always loaded: move more under the index.
+  - A child is on demand only when an always-loaded skill lists it under frontmatter `skills`, `children` or `catalog`, or links to its `SKILL.md`. Nesting alone does not hide a description. A cycle with no always-loaded entry point stays evergreen, so two skills that only point at each other cannot hide both descriptions. A skill the model cannot invoke does not hide the skills it names.
+- `skill_invocations.status` or `skill_catalog.status` of `skipped` means that part did not run (no transcripts, or a skill file could not be read). Skipped is not a pass. Check 4 does not earn its point. Do not treat "never invoked" as a finding when no sessions were mined; absence of transcripts is not evidence the skill is unused.
+- If fewer than ~10 sessions were mined, downgrade every `remove-tool` to `trial-remove`; the sample is too small. The invocation-rate rule above is that downgrade, applied to skills as well as MCP servers.
 
 ## 5. Prose with no enforcement → `enforce`
 
@@ -56,4 +70,6 @@ Source: instruction files vs the repo.
 
 ## Scoring
 
-One point per check with no finding at `delete`, `enforce`, `add-rule`, `merge` or `remove-tool` level. `trial-remove` findings do not cost a point; a `handoff` finding costs the point of the check that raised it. Report the score as x/6 and never round up.
+A check earns a point only when it ran and produced no finding at `delete`, `enforce`, `add-rule`, `merge` or `remove-tool` level. `trial-remove` findings do not cost a point. A `handoff` finding costs the point of the check that raised it.
+
+A check did not run when its measurement was skipped: no sessions for check 1 and for check 4's skill-invocation rate; an unreadable always-loaded file for the evergreen budget; an unreadable skill file for the flat catalog. Skipped is not a pass and earns no point. Report the score as x/6, list skipped checks under Not checked, and never round a skipped check up to a pass.

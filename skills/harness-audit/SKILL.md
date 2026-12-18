@@ -1,6 +1,6 @@
 ---
 name: harness-audit
-description: Audits an existing coding-agent harness (CLAUDE.md, AGENTS.md, rules files, hooks, MCP and tool config, skills) against the project's past Claude Code sessions, then returns a ranked findings report plus proposed diffs applied only after approval. Flags bloated instruction files, rules with no evidence they help, prose rules nothing enforces, unused or overlapping tools, stale docs, and corrections that recur across sessions without a rule. Use when the user wants to prune, slim down, clean up or garden their agent setup, says CLAUDE.md has grown too long, asks which rules or MCP servers are dead weight, or says the agent keeps repeating mistakes without knowing which, even if they never say harness. Not for writing a new setup, rules, map sections or guardrails for a named problem area (use portable-harness), reviewing application code (use consistent-code-review), or tuning one skill's description (use tune-skill).
+description: Audits an existing coding-agent harness (CLAUDE.md, AGENTS.md, rules files, hooks, MCP and tool config, skills) against the project's past Claude Code sessions, then returns a ranked findings report plus proposed diffs applied only after approval. Flags bloated instruction files, an always-loaded evergreen token budget that has grown too large, rules with no evidence they help, prose rules nothing enforces, unused or overlapping tools, skills invoked in under 1% of sessions, flat skill catalogs that should be an index loaded on demand, stale docs, and corrections that recur across sessions without a rule. Use when the user wants to prune, slim down, clean up or garden their agent setup, says CLAUDE.md has grown too long, asks which rules, skills or MCP servers are dead weight, or says the agent keeps repeating mistakes without knowing which, even if they never say harness. Not for writing a new setup, rules, map sections or guardrails for a named problem area (use portable-harness), reviewing application code (use consistent-code-review), or tuning one skill's description (use tune-skill).
 ---
 
 # harness-audit
@@ -27,19 +27,19 @@ Scripts live in this skill's `scripts/` folder. Write their output to a temporar
 
     python <skill-dir>/scripts/inventory.py <project-root> > <tmp>/inventory.json
 
-Lists instruction files, `.claude/` rules, settings, hooks, MCP servers, permissions, skills, commands, agents and lint/CI config, at project and user level (`--no-user` to skip `~/.claude`). Read the files it lists; do not rely on the counts alone.
+Lists instruction files, `.claude/` rules, settings, hooks, MCP servers, permissions, skills, commands, agents and lint/CI config, at project and user level (`--no-user` to skip `~/.claude`). It also writes `evergreen` (always-loaded token estimates by category, plus the total) and `skill_catalog` (flat list versus an index of on-demand children). Read the files it lists and those two objects; do not rely on the counts alone.
 
 ### 2. Mine sessions
 
     python <skill-dir>/scripts/mine_sessions.py <project-root> > <tmp>/sessions.json
 
-Reads `~/.claude/projects/<encoded-project-path>/*.jsonl` (override with `--sessions-dir`), clusters user messages that read like corrections, and counts tool calls by name. If it finds no sessions, record that and run checks 2–6 from files alone.
+Reads `~/.claude/projects/<encoded-project-path>/*.jsonl` (override with `--sessions-dir`), clusters user messages that read like corrections, counts tool calls by name, and records each `Skill` tool call under `skill_invocations` (which skill, how many calls, how many sessions). `--no-user` skips `~/.claude` skills when deciding which skills are always loaded. If it finds no sessions, `skill_invocations.status` is `skipped`. Record that. Check 1 and the skill-invocation rate did not run, so neither can pass. Run the file-based checks from the files.
 
 The script finds candidates by wording. Read the top clusters and decide which are real repeated corrections and which are ordinary conversation.
 
 ### 3. Run the six checks
 
-Open `references/checks.md` and apply each check. It holds the thresholds, what counts as evidence, the action for each finding type and the scoring rule.
+Open `references/checks.md` and apply each check. It holds the thresholds, what counts as evidence, the action for each finding type and the scoring rule. Check 3 includes the evergreen token budget. Check 4 includes the skill-invocation rate and the flat-catalog size. Cite those script fields as `[check: evergreen-budget]`, `[check: skill-invocation-rate]` and `[check: flat-catalog]`. A skipped measurement is not a pass, and its check does not earn a point. The score stays x/6.
 
 ### 4. Write the report
 
@@ -64,7 +64,7 @@ Put diffs in fenced `diff` blocks. New hooks or scripts go in full.
 
 ### 5. Apply on approval
 
-Ask which findings to apply, by number. Apply only those. Then re-run `inventory.py` and show before and after: instruction-file lines, hooks, MCP servers, skills. Suggest a re-audit after the next big model, dependency or workflow change.
+Ask which findings to apply, by number. Apply only those. Then re-run `inventory.py` and show before and after: instruction-file lines, evergreen tokens by category, hooks, MCP servers, always-loaded skills. Suggest a re-audit after the next big model, dependency or workflow change.
 
 ## Hand off
 
@@ -84,4 +84,4 @@ Offer each handoff in one line; do not start the other skill uninvited.
 
 ## Credits
 
-The six practices follow u/Marmelab's r/ClaudeAI review of 57 publications on agent harnesses ("How to build a harness that actually improves your agent").
+The six practices follow u/Marmelab's r/ClaudeAI review of 57 publications on agent harnesses ("How to build a harness that actually improves your agent"). The evergreen budget, the under-1% skill-invocation rate and the flat-catalog threshold follow Perplexity Frontier Research, 17 Dec 2026, "The emerging computer architecture of intelligence".

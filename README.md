@@ -19,14 +19,16 @@ Ask it things like:
 |---|---|---|
 | Missed corrections | The same correction 3+ times across 2+ sessions with no rule for it | One-line rule, or a hook if it's mechanical |
 | Unproven rules | Duplicates, contradictions, rules about things that no longer exist, rules restating default behaviour | Delete, or trial-remove and re-audit |
-| File size | A main instruction file over ~100 lines | Keep it as a map that points to topic files |
-| Tool load | MCP servers never called, skills that do the same job | Remove, or load only where used |
+| File size | A main instruction file over ~100 lines, or an always-loaded evergreen budget over 8,000 tokens | Keep a short root map; path-scope rules; load skills on demand |
+| Tool load | MCP servers never called, skills invoked in under 1% of sessions, a flat catalog of more than 15 always-loaded skills | Remove, collapse a rare cluster into one index/catalog skill, or load only where used |
 | Unenforced prose | MUST/NEVER rules nothing checks | The smallest hook, lint rule or test that does |
 | Drift | Paths, commands and packages named in docs that don't exist | Corrected line |
 
-The report ends with a score out of 6, what was kept on purpose, and what wasn't checked.
+The report ends with a score out of 6, what was kept on purpose, and what wasn't checked. A check that did not run is skipped. Skipped is not a pass, and it does not earn a point.
 
-Two scripts do the deterministic work: `inventory.py` lists the harness, and `mine_sessions.py` clusters correction-style messages and counts tool calls from `~/.claude/projects/`. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. Both use the Python standard library only.
+Two scripts do the deterministic work. `inventory.py` lists the harness and estimates always-loaded (evergreen) tokens as `ceil(chars/4)` for the root instruction file, always-applied rules, skill names and descriptions, and MCP server entries. `mine_sessions.py` clusters correction-style messages, counts tool calls from `~/.claude/projects/`, and counts which skill each `Skill` tool call invoked. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. MCP env values are left out of the token estimate and the report. Both scripts, and the shared `common.py` they import, use the Python standard library only.
+
+Evergreen skill tokens count the name and description of every skill the model sees on every turn. A skill becomes on demand when an always-loaded index lists it (`skills`, `children` or `catalog` in frontmatter, or a markdown link to its `SKILL.md`). Those children drop out of the evergreen total, which is the saving a hierarchical catalog is for. The budget is 8,000 tokens (16,000 is high impact). A flat catalog of more than 15 always-loaded skills is a finding, as is an always-loaded skill invoked in under 1% of mined sessions or never invoked. Two or more of those rare skills should collapse into one index/catalog skill loaded on demand.
 
 ## Not for
 
@@ -57,21 +59,25 @@ harness-audit/
 │       ├── references/
 │       │   └── checks.md         # thresholds, evidence and fix per check
 │       └── scripts/
+│           ├── common.py         # token estimate, catalog, invocation rate
 │           ├── inventory.py
 │           └── mine_sessions.py
 └── tests/
     ├── evals.json
+    ├── test_harness_audit.py     # unittest suite for the scripts
     └── test-cases.md
 ```
 
 ## Credits
 
-The six practices come from u/Marmelab's r/ClaudeAI post "How to build a harness that actually improves your agent", a review of 57 publications on coding-agent harnesses.
+The six practices come from u/Marmelab's r/ClaudeAI post "How to build a harness that actually improves your agent", a review of 57 publications on coding-agent harnesses. The evergreen budget, the under-1% invocation rate and the 15-skill catalog threshold follow Perplexity Frontier Research, 17 Dec 2026, ["The emerging computer architecture of intelligence"](https://www.perplexity.ai/hub/blog/intelligence-architecture).
 
 ## Test results
 
-Version 0.1.0: script tests pass on fixture repos and sessions (inventory totals, repeated-correction clustering, skip on missing sessions, secret masking); 10 trigger cases judged by hand from the descriptions, not run in a live agent.
+Version 0.2.0: `python -m unittest tests.test_harness_audit` covers inventory totals, evergreen token categories and the 8,000/16,000 boundaries, flat catalogs and index children, skill-invocation rates (including the 1% and 10-session edges), unreadable files reported as skipped rather than pass, repeated-correction clustering, and secret masking. Trigger cases are judged by hand from the descriptions, not run in a live agent.
 
 ## Known limits
 
 Correction detection works on wording ("no, don't…", "actually…", "you forgot…"), so it misses corrections phrased as plain new instructions and can catch ordinary messages that start the same way. The agent reads each cluster before calling it a finding. The scripts haven't yet been run on real transcripts, Windows paths, or user-level config, so check one run on your machine first.
+
+Evergreen tokens are `ceil(chars/4)`, an estimate rather than a model tokenizer. A child skill drops out of that estimate only when an always-loaded index points at it. A runtime that still injects every `SKILL.md` description will not see the saving until it actually loads children on invocation. Env values on MCP servers are omitted on purpose: they are credentials, and they are not the tool schema the model sees.
