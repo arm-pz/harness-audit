@@ -2,6 +2,7 @@
 """List an agent harness in a project and print it as JSON.
 
 Usage: python inventory.py <project-root> [--no-user] [--allow=<dir> ...]
+                            [--instruction-files=<claude-md-or-agents-md|claude-md-and-agents-md|claude-md|managed-only>]
 
 Finds instruction files, .claude/ rules, settings, hooks, MCP servers,
 skills, commands and agents, in the project and (unless --no-user) in
@@ -19,7 +20,7 @@ import os
 import sys
 from pathlib import Path
 
-from common import INSTRUCTION_NAMES, build_reports
+from common import INSTRUCTION_NAMES, INSTRUCTION_PROFILES, build_reports, instruction_profile
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv",
              "venv", "__pycache__", ".next", "target", "vendor"}
 # Inside .claude/skills, rules, commands and agents a folder may be named build, dist or bin,
@@ -227,6 +228,13 @@ def main() -> int:
             proj = (user_cfg.get("projects") or {}).get(str(root)) or {}
             report["mcp_servers"].extend(mcp_from(proj, "user:.claude.json(project)"))
 
+    flag = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--instruction-files=")), None)
+    if flag and flag not in INSTRUCTION_PROFILES:
+        print(f"--instruction-files must be one of: {', '.join(INSTRUCTION_PROFILES)}", file=sys.stderr)
+        return 2
+    user_settings = load_json(home / ".claude" / "settings.json", scope) if include_user else None
+    profile = instruction_profile(user_settings, flag)
+
     report["instruction_files"].sort(key=lambda x: -x["lines"])
     evergreen, skill_catalog, _catalog = build_reports(
         root,
@@ -235,6 +243,7 @@ def main() -> int:
         [item["path"] for item in report["skills"]],
         report["mcp_servers"],
         allows=scope.allows,
+        profile=profile,
     )
     report["evergreen"] = evergreen
     report["skill_catalog"] = skill_catalog

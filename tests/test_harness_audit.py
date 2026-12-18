@@ -812,6 +812,58 @@ class ClaudeContextTest(Case):
         self.assertTrue(report["evergreen"]["high_impact"])
 
 
+class InstructionProfileTest(Case):
+    def root_paths(self, report):
+        return sorted(i["path"] for i in report["evergreen"]["categories"]["root_instructions"]["items"])
+
+    def test_agents_md_only_project_is_counted_by_default(self):
+        write(self.fx.root / "AGENTS.md", "a" * 400)
+        write(self.fx.root / ".claude" / "AGENTS.md", "b" * 40)
+        _, report = self.fx.inventory("--no-user")
+        self.assertEqual(self.root_paths(report), [".claude/AGENTS.md", "AGENTS.md"])
+        self.assertEqual(report["evergreen"]["total_tokens"], 100 + 10)
+        profile = report["evergreen"]["instruction_profile"]
+        self.assertEqual((profile["value"], profile["source"], profile["agents_md_read"]),
+                         ("claude-md-or-agents-md", "default", True))
+
+    def test_claude_local_md_alone_stops_agents_md(self):
+        write(self.fx.root / "AGENTS.md", "a" * 400)
+        write(self.fx.root / "CLAUDE.local.md", "l")
+        _, report = self.fx.inventory("--no-user")
+        self.assertEqual(self.root_paths(report), ["CLAUDE.local.md"])
+        reasons = {i["path"]: i["reason"] for i in report["evergreen"]["excluded"]}
+        self.assertIn("CLAUDE.md is present", reasons["AGENTS.md"])
+
+    def test_user_setting_reads_both_without_counting_an_import_twice(self):
+        write(self.fx.home / ".claude" / "settings.json", json.dumps({"pluginConfigs": {
+            "cc-plugin-agents-md@builtin": {"options": {"instructionFiles": "claude-md-and-agents-md"}}}}))
+        write(self.fx.root / "CLAUDE.md", "@AGENTS.md\n")
+        write(self.fx.root / "AGENTS.md", "a" * 400)
+        _, report = self.fx.inventory()
+        self.assertEqual(self.root_paths(report), ["AGENTS.md", "CLAUDE.md"])
+        self.assertEqual(report["evergreen"]["instruction_profile"]["source"],
+                         "~/.claude/settings.json (cc-plugin-agents-md@builtin)")
+
+    def test_claude_md_and_managed_only_profiles(self):
+        write(self.fx.root / "AGENTS.md", "a" * 400)
+        write(self.fx.root / ".claude" / "rules" / "r.md", "rule")
+        _, report = self.fx.inventory("--no-user", "--instruction-files=claude-md")
+        self.assertEqual(self.root_paths(report), [])
+        self.assertEqual(report["evergreen"]["categories"]["rules"]["tokens"], 1)
+        write(self.fx.root / "CLAUDE.md", "c" * 400)
+        _, report = self.fx.inventory("--no-user", "--instruction-files=managed-only")
+        self.assertEqual(report["evergreen"]["total_tokens"], 0)
+        proc = run_script(INVENTORY, [str(self.fx.root), "--no-user", "--instruction-files=bogus"], self.fx.home)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_imports_stop_after_four_hops(self):
+        write(self.fx.root / "CLAUDE.md", "@h1.md\n")
+        for i in range(1, 6):
+            write(self.fx.root / f"h{i}.md", f"@h{i + 1}.md\n" if i < 5 else "end\n")
+        _, report = self.fx.inventory("--no-user")
+        self.assertEqual(self.root_paths(report), ["CLAUDE.md", "h1.md", "h2.md", "h3.md", "h4.md"])
+
+
 class ListingCapTest(Case):
     def test_when_to_use_counts_and_listing_is_cut_at_1536(self):
         long = "w" * 2000

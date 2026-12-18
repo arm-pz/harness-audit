@@ -42,8 +42,13 @@ INSTRUCTION_NAMES = {
 }
 # Project-relative paths Claude Code loads on every turn.
 CLAUDE_ROOT_FILES = {"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"}
+AGENTS_ROOT_FILES = {"AGENTS.md", ".claude/AGENTS.md"}
+# Claude Code's "Project instructions" setting (pluginConfigs of the built-in AGENTS.md
+# plugin, read from ~/.claude/settings.json). The first value is the default.
+INSTRUCTION_PROFILES = ("claude-md-or-agents-md", "claude-md-and-agents-md", "claude-md", "managed-only")
+AGENTS_PLUGIN_IDS = ("cc-plugin-agents-md@builtin", "agents-md@builtin")
 IMPORT = re.compile(r"(?:^|\s)@((?:~/|\.{1,2}/|/)?[\w.-][^\s`)\]]*)")
-MAX_IMPORT_DEPTH = 5
+MAX_IMPORT_DEPTH = 4  # Claude Code follows imports at most four hops deep
 CHILD_KEYS = ("skills", "children", "catalog")
 SKILL_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+SKILL\.md)[^)]*\)")
 KEY_LINE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
@@ -288,15 +293,49 @@ def _imports(text: str, path: Path):
     return out
 
 
-def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers, allows=None):
+def instruction_profile(user_settings, flag=None):
+    """Which instruction files Claude Code loads: (value, source).
+
+    A --instruction-files flag wins, then the user settings entry, then the default.
+    """
+    if flag:
+        return flag, "flag"
+    configs = (user_settings or {}).get("pluginConfigs") or {}
+    for plugin_id in AGENTS_PLUGIN_IDS:
+        options = (configs.get(plugin_id) or {}).get("options") or {}
+        value = options.get("instructionFiles")
+        if value in INSTRUCTION_PROFILES:
+            return value, f"~/.claude/settings.json ({plugin_id})"
+    return INSTRUCTION_PROFILES[0], "default"
+
+
+def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers, allows=None,
+                  profile=(INSTRUCTION_PROFILES[0], "default")):
     """Return (evergreen, skill_catalog, catalog) for one inventory run.
 
     `allows(path)` is the inventory's scope check; an @import outside it is not read.
+    `profile` is (value, source) from instruction_profile().
     """
+    profile_value, profile_source = profile
     allows = allows or (lambda _path: True)
     categories = {"root_instructions": [], "rules": [], "skill_catalog": []}
     excluded = []
     unreadable = []
+
+    shown_paths = set()
+    for entry in instruction_files:
+        raw = Path(entry["path"])
+        shown_paths.add(display_path(raw if raw.is_absolute() else root / raw, root))
+    has_claude_md = bool(shown_paths & CLAUDE_ROOT_FILES)
+    read_claude = profile_value != "managed-only"
+    read_agents = (profile_value == "claude-md-and-agents-md"
+                   or (profile_value == "claude-md-or-agents-md" and not has_claude_md))
+    if profile_value == "managed-only":
+        agents_reason = "managed-only"
+    elif profile_value == "claude-md":
+        agents_reason = "agents-md-off (claude-md)"
+    else:
+        agents_reason = "agents-md-not-read (a CLAUDE.md is present)"
 
     loaded_paths = []
     for entry in instruction_files:
@@ -305,14 +344,24 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
         scope = _scope_of(path, root)
         shown = display_path(path, root)
         if scope == "user":
-            claude = path.name == "CLAUDE.md"
+            kind = "claude" if path.name == "CLAUDE.md" else "other"
+        elif shown in CLAUDE_ROOT_FILES:
+            kind = "claude"
+        elif shown in AGENTS_ROOT_FILES:
+            kind = "agents"
+        elif path.name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
+            excluded.append({"path": shown, "reason": "nested-instruction"})
+            continue
         else:
-            claude = shown in CLAUDE_ROOT_FILES
-            if not claude and path.name in ("CLAUDE.md", "CLAUDE.local.md"):
-                excluded.append({"path": shown, "reason": "nested-instruction"})
-                continue
-        if not claude:
+            kind = "other"
+        if kind == "other":
             excluded.append({"path": shown, "reason": "not-loaded-by-claude-code", "scope": scope})
+            continue
+        if kind == "claude" and not read_claude:
+            excluded.append({"path": shown, "reason": "managed-only", "scope": scope})
+            continue
+        if kind == "agents" and not read_agents:
+            excluded.append({"path": shown, "reason": agents_reason, "scope": scope})
             continue
         loaded_paths.append((path, None, 0))
 
@@ -344,6 +393,9 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
         path = Path(entry["path"])
         shown = display_path(path, root)
         scope = _scope_of(path, root)
+        if profile_value == "managed-only":
+            excluded.append({"path": shown, "reason": "managed-only", "scope": scope})
+            continue
         text = read_text(path)
         if text is None:
             unreadable.append(shown)
@@ -406,6 +458,13 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
 
     evergreen = {
         "agent": "claude-code",
+        "instruction_profile": {
+            "value": profile_value,
+            "source": profile_source,
+            "agents_md_read": read_agents,
+            "note": "project files are checked at the project root only; a CLAUDE.md in a "
+                    "parent folder also stops AGENTS.md from loading",
+        },
         "method": "ceil(chars/4)",
         "budget_tokens": EVERGREEN_TOKEN_BUDGET,
         "high_impact_tokens": EVERGREEN_HIGH_IMPACT,
