@@ -29,4 +29,15 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 
 - `inventory.py` on a fixture repo (140-line CLAUDE.md, 1 hook, 3 MCP servers, 1 rules file): totals correct.
 - `mine_sessions.py` on 4 fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; tool counts correct; a missing sessions folder returns a skip note with exit 0.
+- `inventory.py` scope (`tests/test_inventory.py`, 5 more cases): an out-of-scope linked folder, linked files and a linked rules folder are listed as skipped and never opened (their targets are FIFOs, so a read would hang the test); `--allow` adds a root; a global install linked from `~/.agents/skills` is counted. All five fail or hang on the previous commit.
+- `inventory.py` edge cases from review (`tests/test_inventory.py`, 7 cases): skill folders named `build`, `dist`, `bin`, `target`, `vendor` count; `node_modules` in a skill is skipped; a linked `.claude/skills` folder and a linked `SKILL.md` count with `linked_to`; a broken link is skipped and reported; two links to one skill count twice; a link inside `.claude` is marked. Three of these fail on 86d1bef and one errors.
+- `inventory.py` symlinks (`tests/test_inventory.py`, 4 cases): a skill linked from `.agents/skills/` the way `npx skills add` installs it counts as 1 with `linked_to`; a plain skill has no `linked_to`; a symlinked rules folder is read; a symlink loop is visited once. The linked-skill case fails on 0.1.0 and passes on 0.1.1.
+
+## Scoring cases (run, tests/test_score.py)
+
+- Empty inventory with mining skipped: 0/6 (6 inconclusive), check 4 reason "no MCP servers or skills to assess".
+- The arm-pz/caffeinity-skills run of 2026-11-13 (one skill, no instruction files or rules, one session, a `handoff` under check 4): 0/6 (5 inconclusive), not the 5/6 it reported under 0.1.0.
+- Tools present, mining skipped, no finding: check 4 inconclusive ("tool usage not checked"); a static `merge` finding still fails it.
+- Full harness, 12 sessions, no findings: 6/6. A `trial-remove` costs no point. A findings file can add an inconclusive reason but not clear a derived one.
+
 - Secret masking: API key, GitHub token and email in correction text appear as `[masked]` in both examples and shared terms; zero raw secrets in output.

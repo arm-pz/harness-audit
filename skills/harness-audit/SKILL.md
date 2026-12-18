@@ -29,6 +29,8 @@ Scripts live in this skill's `scripts/` folder. Write their output to a temporar
 
 Lists instruction files, `.claude/` rules, settings, hooks, MCP servers, permissions, skills, commands, agents and lint/CI config, at project and user level (`--no-user` to skip `~/.claude`). Read the files it lists; do not rely on the counts alone.
 
+Symlinked folders are followed within scope (the project, and unless `--no-user`, `~/.claude` and `~/.agents`; add a root with `--allow=<dir>`), so a skill installed with `npx skills add` is counted. A link whose target is outside scope is never opened: it is listed under `skipped`, and goes under "Not checked". `linked_to` shows where a file reached through a symlink really lives. Two links to the same skill are both listed, since the agent loads it under both names; spot those by a shared `linked_to`, because the script does not compare skill names. Inside skill, rule, command and agent folders only `.git` and `node_modules` are skipped. Hooks only come from `settings.json` and `settings.local.json`: hooks from plugins, managed settings or the runtime are not listed, so name them under "Not checked" when you know they exist.
+
 ### 2. Mine sessions
 
     python <skill-dir>/scripts/mine_sessions.py <project-root> > <tmp>/sessions.json
@@ -41,13 +43,21 @@ The script finds candidates by wording. Read the top clusters and decide which a
 
 Open `references/checks.md` and apply each check. It holds the thresholds, what counts as evidence, the action for each finding type and the scoring rule.
 
-### 4. Write the report
+### 4. Score
+
+Write each finding's check number and action to `findings.json`, then:
+
+    python <skill-dir>/scripts/score.py <tmp>/inventory.json <tmp>/findings.json [--sessions=<tmp>/sessions.json]
+
+Leave out `--sessions` if mining was skipped. Use its `line` for the Score line and its inconclusive reasons under "Not checked". Do not adjust the score by hand.
+
+### 5. Write the report
 
 Findings ranked by impact (context saved or failures prevented), highest first:
 
     # Harness audit — <project>
     Scope: <files read> · <N sessions mined | session mining skipped: reason>
-    Score: <x>/6 checks passing
+    Score: <x>/6 checks passing (<n> inconclusive)
 
     ## Findings
     ### 1. <one-line finding>  [check: <name>] [action: delete | trial-remove | enforce | add-rule | merge | remove-tool | handoff]
@@ -62,7 +72,7 @@ Findings ranked by impact (context saved or failures prevented), highest first:
 
 Put diffs in fenced `diff` blocks. New hooks or scripts go in full.
 
-### 5. Apply on approval
+### 6. Apply on approval
 
 Ask which findings to apply, by number. Apply only those. Then re-run `inventory.py` and show before and after: instruction-file lines, hooks, MCP servers, skills. Suggest a re-audit after the next big model, dependency or workflow change.
 

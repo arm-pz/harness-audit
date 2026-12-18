@@ -1,11 +1,12 @@
 # The six checks
 
-Each check has a pass condition, what counts as evidence, and the fix to propose. A check passes when it produces no finding above `trial-remove`.
+Each check has a pass condition, what counts as evidence, and the fix to propose. Whether a check passes, fails or is INCONCLUSIVE is decided by the one rule under Scoring.
 
 ## 1. Missed corrections → `add-rule` or `enforce`
 
 Source: `sessions.json` clusters.
 
+- Needs at least 2 mined sessions. With fewer, this check did not run: report it as INCONCLUSIVE, not as a pass.
 - A cluster with **3+ corrections across 2+ sessions** is a missing rule.
 - If the correction is mechanical (formatting, a forbidden command, a file that must not be touched, tests not run), propose a hook or linter rule, not prose.
 - If it is judgement (naming, architecture preference), propose one line in the right instruction file, worded as the instruction plus its reason.
@@ -32,10 +33,12 @@ Source: `inventory.json` line counts.
 
 Source: `inventory.json` MCP servers and skills, `sessions.json` tool counts.
 
-- An MCP server whose tools were never called in the mined sessions is a candidate for removal or for loading only in the projects that use it.
+- With no MCP servers and no skills in the inventory, this check is INCONCLUSIVE.
+- An MCP server whose tools were never called in the mined sessions is a candidate for removal or for loading only in the projects that use it. Only with 2+ mined sessions: if mining was skipped, usage was not checked, which is not the same as zero calls, so raise no usage finding.
 - Two tools or skills that do the same job: propose keeping the one used more.
 - A skill whose description overlaps another's: hand off to `tune-skill` rather than rewriting it here.
 - If fewer than ~10 sessions were mined, downgrade every `remove-tool` to `trial-remove`; the sample is too small.
+- Static overlap (two tools or skills doing the same job, overlapping descriptions) can be judged without sessions. If usage was not checked and no overlap is found, the check is INCONCLUSIVE, not a pass.
 
 ## 5. Prose with no enforcement → `enforce`
 
@@ -56,4 +59,17 @@ Source: instruction files vs the repo.
 
 ## Scoring
 
-One point per check with no finding at `delete`, `enforce`, `add-rule`, `merge` or `remove-tool` level. `trial-remove` findings do not cost a point; a `handoff` finding costs the point of the check that raised it. Report the score as x/6 and never round up.
+Each check ends in exactly one state:
+
+- **Fail:** it raised a finding at `delete`, `enforce`, `add-rule`, `merge`, `remove-tool` or `handoff` level. A `trial-remove` finding does not fail it.
+- **Inconclusive:** no failing finding, but it had nothing to examine:
+  - check 1: fewer than 2 sessions mined;
+  - checks 2 and 5: no rules anywhere, meaning no instruction files (CLAUDE.md, AGENTS.md and the others the inventory lists, whose lines are rules too) and no `.claude/rules` files;
+  - check 3: no instruction files;
+  - check 4: no MCP servers and no skills, or usage not checked (fewer than 2 sessions) and no static overlap found;
+  - check 6: no instruction files, or none of them names a path, command, package or env var to verify.
+- **Pass:** neither of the above.
+
+The score is the number of passing checks: report it as `x/6 (n inconclusive)`, never rounded up, and list each inconclusive check under "Not checked" with its reason.
+
+Compute the score with `scripts/score.py` rather than by hand: it derives these conditions from `inventory.json` and `sessions.json`, and a findings file can add an inconclusive reason (check 6 with only generated paths named, say) but never clear one it derived.
