@@ -33,10 +33,12 @@ Source: `inventory.json` line counts.
 
 Source: `inventory.json` MCP servers and skills, `sessions.json` tool counts.
 
-- An MCP server whose tools were never called in the mined sessions is a candidate for removal or for loading only in the projects that use it.
+- With no MCP servers and no skills in the inventory, this check is INCONCLUSIVE.
+- An MCP server whose tools were never called in the mined sessions is a candidate for removal or for loading only in the projects that use it. Only with 2+ mined sessions: if mining was skipped, usage was not checked, which is not the same as zero calls, so raise no usage finding.
 - Two tools or skills that do the same job: propose keeping the one used more.
 - A skill whose description overlaps another's: hand off to `tune-skill` rather than rewriting it here.
 - If fewer than ~10 sessions were mined, downgrade every `remove-tool` to `trial-remove`; the sample is too small.
+- Static overlap (two tools or skills doing the same job, overlapping descriptions) can be judged without sessions. If usage was not checked and no overlap is found, the check is INCONCLUSIVE, not a pass.
 
 ## 5. Prose with no enforcement → `enforce`
 
@@ -59,4 +61,6 @@ Source: instruction files vs the repo.
 
 One point per check with no finding at `delete`, `enforce`, `add-rule`, `merge` or `remove-tool` level. `trial-remove` findings do not cost a point; a `handoff` finding costs the point of the check that raised it. Report the score as x/6 and never round up.
 
-A check that had nothing to examine is INCONCLUSIVE, never a pass, and earns no point: check 1 with fewer than 2 sessions, checks 2 and 5 with no rules, check 3 with no instruction files, check 6 with no references to verify. Report it as `x/6 (n inconclusive)` and list each one under "Not checked" with its reason.
+A check that had nothing to examine is INCONCLUSIVE, never a pass, and earns no point: check 1 with fewer than 2 sessions, checks 2 and 5 with no rules, check 3 with no instruction files, check 4 with no MCP servers or skills, or with usage not checked and no overlap found, check 6 with no references to verify. Report it as `x/6 (n inconclusive)` and list each one under "Not checked" with its reason.
+
+Compute the score with `scripts/score.py` rather than by hand: it derives these conditions from `inventory.json` and `sessions.json`, and a findings file can add an inconclusive reason (check 6 with only generated paths named, say) but never clear one it derived.
