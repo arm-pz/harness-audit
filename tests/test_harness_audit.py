@@ -266,7 +266,8 @@ class EvergreenTokenTest(Case):
         self.assertEqual(skipped_names, ["alpha"])
         self.assertEqual(skipped["evergreen"]["categories"]["root_instructions"]["items"], [])
 
-    def test_on_demand_children_drop_out_of_evergreen_tokens(self):
+    def test_index_children_stay_listed_and_count_toward_tokens(self):
+        # Claude Code lists every discoverable skill; an index link does not unload a child.
         index = "---\nname: platform-catalog\ndescription: Index\nskills:\n  - platform-search\n---\n"
         child = "---\nname: platform-search\ndescription: " + ("d" * 400) + "\n---\n"
         write(self.fx.root / ".claude" / "skills" / "platform-catalog" / "SKILL.md", index)
@@ -276,20 +277,25 @@ class EvergreenTokenTest(Case):
         )
         _, report = self.fx.inventory("--no-user")
         items = report["evergreen"]["categories"]["skill_catalog"]["items"]
-        self.assertEqual([item["name"] for item in items], ["platform-catalog"])
-        self.assertEqual(items[0]["tokens"], estimate_tokens(skill_text("platform-catalog", "Index")))
-        excluded = {item["path"]: item["reason"] for item in report["evergreen"]["excluded"]}
-        child_path = ".claude/skills/platform-catalog/platform-search/SKILL.md"
-        self.assertEqual(excluded[child_path], "on-demand-skill")
+        self.assertEqual([item["name"] for item in items], ["platform-catalog", "platform-search"])
+        self.assertEqual(
+            report["evergreen"]["categories"]["skill_catalog"]["tokens"],
+            estimate_tokens(skill_text("platform-catalog", "Index"))
+            + estimate_tokens(skill_text("platform-search", "d" * 400)),
+        )
+        reasons = {item["reason"] for item in report["evergreen"]["excluded"]}
+        self.assertNotIn("on-demand-skill", reasons)
+        self.assertEqual(report["skill_catalog"]["indexes"][0]["children"], ["platform-search"])
 
-    def test_markdown_link_and_children_key_mark_on_demand_skills(self):
+    def test_markdown_link_and_children_key_are_reported_as_indexes(self):
         link = "---\nname: catalog\ndescription: Index\n---\nSee [search](search/SKILL.md)\n"
         child = "---\nname: search\ndescription: deep\n---\n"
         write(self.fx.root / ".claude" / "skills" / "catalog" / "SKILL.md", link)
         write(self.fx.root / ".claude" / "skills" / "catalog" / "search" / "SKILL.md", child)
         _, report = self.fx.inventory("--no-user")
         names = [item["name"] for item in report["evergreen"]["categories"]["skill_catalog"]["items"]]
-        self.assertEqual(names, ["catalog"])
+        self.assertEqual(names, ["catalog", "search"])
+        self.assertEqual(report["skill_catalog"]["indexes"][0]["children"], ["search"])
 
         other = "---\nname: box\ndescription: Box\nchildren:\n  - inner\n---\n"
         inner = "---\nname: inner\ndescription: hidden\n---\n"
@@ -297,7 +303,9 @@ class EvergreenTokenTest(Case):
         write(self.fx.root / ".claude" / "skills" / "inner" / "SKILL.md", inner)
         _, report = self.fx.inventory("--no-user")
         names = sorted(item["name"] for item in report["evergreen"]["categories"]["skill_catalog"]["items"])
-        self.assertEqual(names, ["box", "catalog"])
+        self.assertEqual(names, ["box", "catalog", "inner", "search"])
+        indexed = {i["name"]: i["children"] for i in report["skill_catalog"]["indexes"]}
+        self.assertEqual(indexed, {"box": ["inner"], "catalog": ["search"]})
 
     def test_cycle_and_disabled_parent_do_not_hide_skills(self):
         a = "---\nname: a\ndescription: aaa\nskills:\n  - b\n---\n"
@@ -438,26 +446,23 @@ class FlatCatalogTest(Case):
         self.assertIn("15", catalog["recommendation"])
         self.assertIn("index/catalog", catalog["recommendation"])
         self.assertIn("on demand", catalog["recommendation"].lower())
+        self.assertIn("out of the skills folder", catalog["recommendation"])
         self.assertEqual(report["evergreen"]["status"], "pass")
         self.assertLess(report["evergreen"]["total_tokens"], 8000)
 
-    def test_index_plus_twenty_children_stays_under_the_threshold(self):
+    def test_index_with_twenty_installed_children_still_fails(self):
         children = "\n".join(f"  - child{i:02d}" for i in range(20))
         self._skill("platform-catalog", description="Index", extra=f"skills:\n{children}\n")
         for i in range(20):
             self._skill(f"child{i:02d}", description="y" * 200)
         _, report = self.fx.inventory("--no-user")
         catalog = report["skill_catalog"]
-        self.assertEqual(catalog["always_loaded_count"], 1)
-        self.assertEqual(catalog["on_demand_count"], 20)
+        # The index links to 20 children, but all 21 are still installed and listed.
+        self.assertEqual(catalog["always_loaded_count"], 21)
+        self.assertEqual(catalog["on_demand_count"], 0)
         self.assertTrue(catalog["has_index"])
-        self.assertFalse(catalog["flat"])
-        self.assertEqual(catalog["status"], "pass")
-        self.assertIsNone(catalog["recommendation"])
-        self.assertEqual(
-            [item["name"] for item in report["evergreen"]["categories"]["skill_catalog"]["items"]],
-            ["platform-catalog"],
-        )
+        self.assertEqual(catalog["status"], "fail")
+        self.assertIn("still leave their children installed", catalog["recommendation"])
         indexes = catalog["indexes"]
         self.assertEqual(indexes[0]["name"], "platform-catalog")
         self.assertEqual(len(indexes[0]["children"]), 20)
@@ -469,14 +474,14 @@ class FlatCatalogTest(Case):
             self._skill(f"peer{i:02d}")
         _, report = self.fx.inventory("--no-user")
         catalog = report["skill_catalog"]
-        # index + 15 peers = 16 always loaded; child is on demand
-        self.assertEqual(catalog["always_loaded_count"], 16)
-        self.assertEqual(catalog["on_demand_count"], 1)
+        # index + child + 15 peers = 17 listed; the link hides nothing
+        self.assertEqual(catalog["always_loaded_count"], 17)
+        self.assertEqual(catalog["on_demand_count"], 0)
         self.assertTrue(catalog["has_index"])
         self.assertFalse(catalog["flat"])
         self.assertEqual(catalog["status"], "fail")
         self.assertIn("index/catalog", catalog["recommendation"])
-        self.assertIn("16", catalog["recommendation"])
+        self.assertIn("17", catalog["recommendation"])
 
     def test_user_skills_count_toward_the_catalog_unless_no_user(self):
         for i in range(15):
@@ -655,7 +660,7 @@ class SkillInvocationTest(Case):
         self.assertIn("often", rare)
         self.assertEqual(rare["often"]["invocations"], 0)
 
-    def test_on_demand_and_manual_skills_are_not_flagged_as_rare(self):
+    def test_linked_children_count_but_manual_skills_are_not_flagged_rare(self):
         self._skill("platform-catalog", description="Index", extra="skills:\n  - child\n")
         self._skill("child", description="hidden")
         self._skill("manual", extra="disable-model-invocation: true\n")
@@ -665,10 +670,10 @@ class SkillInvocationTest(Case):
         _, report = self.fx.mine("--no-user")
         rare = {item["name"] for item in report["skill_invocations"]["rare"]}
         self.assertIn("platform-catalog", rare)
-        self.assertNotIn("child", rare)
+        self.assertNotIn("child", rare)  # used in 1 of 10 sessions = 10%
         self.assertNotIn("manual", rare)
         by_name = {item["name"]: item for item in report["skill_invocations"]["by_skill"]}
-        self.assertFalse(by_name["child"]["always_loaded"])
+        self.assertTrue(by_name["child"]["always_loaded"])
         self.assertEqual(by_name["child"]["invocations"], 1)
         self.assertNotIn("manual", by_name)
 
@@ -805,6 +810,16 @@ class ClaudeContextTest(Case):
         self.assertEqual(report["evergreen"]["status"], "fail")
         self.assertEqual(report["evergreen"]["total_is_partial"], can_symlink())
         self.assertTrue(report["evergreen"]["high_impact"])
+
+
+class ListingCapTest(Case):
+    def test_when_to_use_counts_and_listing_is_cut_at_1536(self):
+        long = "w" * 2000
+        write(self.fx.root / ".claude" / "skills" / "big" / "SKILL.md",
+              f"---\nname: big\ndescription: d\nwhen_to_use: {long}\n---\n")
+        _, report = self.fx.inventory("--no-user")
+        item = report["evergreen"]["categories"]["skill_catalog"]["items"][0]
+        self.assertEqual(item["chars"], len("big\n") + 1536)
 
 
 class ScoreDerivationTest(Case):

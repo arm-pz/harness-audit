@@ -6,8 +6,12 @@ user ~/.claude/CLAUDE.md, files they pull in with @imports, always-applied
 rules, and always-loaded skill names and descriptions. Other agents' files
 (AGENTS.md, GEMINI.md, .cursorrules ...) are not loaded by Claude Code
 unless imported, so they stay out of the total. Skill bodies are not
-evergreen. A skill listed by an always-loaded index (frontmatter `skills`,
-`children` or `catalog`, or a markdown link to its SKILL.md) is on demand.
+evergreen. Claude Code lists the name and description of every
+discoverable skill at startup (description plus when_to_use, cut at 1,536
+characters); only `disable-model-invocation: true` takes one off the list.
+An index skill that links to others (frontmatter `skills`, `children` or
+`catalog`, or a markdown link to a SKILL.md) does not unload them, so links
+are reported as structure, never subtracted.
 
 MCP tools are evergreen too, but what the model sees is each server's tool
 names, descriptions and schemas, which only the running server reports.
@@ -170,9 +174,13 @@ def rule_exclusion(meta: dict):
     return None
 
 
-def skill_catalog_text(name: str, description: str) -> str:
-    if description:
-        return f"{name}\n{description}"
+LISTING_CAP = 1536  # Claude Code cuts description + when_to_use at this length
+
+
+def skill_catalog_text(name: str, description: str, when_to_use: str = "") -> str:
+    listed = "\n".join(part for part in (description, when_to_use) if part)[:LISTING_CAP]
+    if listed:
+        return f"{name}\n{listed}"
     return name
 
 
@@ -209,7 +217,8 @@ def _load_skill(path: Path, root: Path):
     meta, body = parse_frontmatter(text)
     name = meta.get("name") if isinstance(meta.get("name"), str) and meta.get("name").strip() else path.parent.name
     description = meta.get("description") if isinstance(meta.get("description"), str) else ""
-    catalog = skill_catalog_text(name, description)
+    when_to_use = meta.get("when_to_use") if isinstance(meta.get("when_to_use"), str) else ""
+    catalog = skill_catalog_text(name, description, when_to_use)
     return {
         "path": path,
         "shown": shown,
@@ -230,54 +239,24 @@ def _skill_matches(skill: dict, ref: str) -> bool:
 
 
 def classify_skills(skills: list):
-    """Split model-invoked skills into always-loaded vs on-demand.
+    """Every readable, model-invoked skill is always loaded.
 
-    A cycle with no always-loaded entry point stays always-loaded, so a
-    mutual reference cannot hide both descriptions. References from a
-    skill that the model does not see do not hide anyone.
+    Claude Code lists each discoverable skill's name and description at
+    startup. A link from an index skill does not unload the skill it points
+    at, so nothing is subtracted here. Indexes are still reported, so the
+    audit can say which children to move out of the skills folder.
     """
-    readable = [s for s in skills if not s["unreadable"]]
-    model = [s for s in readable if s["model"]]
-    by_id = {id(s): s for s in model}
-    children = {id(s): [] for s in model}
-    referenced = {id(s): False for s in model}
-    for skill in model:
-        seen = set()
-        for ref in skill["refs"]:
-            for other in model:
-                if other is skill or id(other) in seen:
-                    continue
-                if _skill_matches(other, ref):
-                    seen.add(id(other))
-                    children[id(skill)].append(other)
-                    referenced[id(other)] = True
-    roots = [s for s in model if not referenced[id(s)]]
-    on_demand = set()
-    if roots:
-        stack = []
-        for root_skill in roots:
-            stack.extend(children[id(root_skill)])
-        seen = set()
-        while stack:
-            node = stack.pop()
-            if id(node) in seen:
-                continue
-            seen.add(id(node))
-            on_demand.add(id(node))
-            stack.extend(children[id(node)])
-    always = [s for s in model if id(s) not in on_demand]
-    demand = [by_id[i] for i in on_demand]
+    model = [s for s in skills if not s["unreadable"] and s["model"]]
     indexes = []
-    for skill in always:
-        child_names = sorted({child["name"] for child in children[id(skill)]})
-        if child_names:
-            indexes.append({
-                "name": skill["name"],
-                "path": skill["shown"],
-                "children": child_names,
-            })
+    for skill in model:
+        children = sorted({
+            other["name"] for other in model
+            if other is not skill and any(_skill_matches(other, ref) for ref in skill["refs"])
+        })
+        if children:
+            indexes.append({"name": skill["name"], "path": skill["shown"], "children": children})
     indexes.sort(key=lambda item: item["name"])
-    return always, demand, indexes
+    return model, [], indexes
 
 
 def _item_sort(item):
@@ -389,16 +368,12 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
                              "reason": "unreadable", "scope": skill["scope"]})
     always, demand, indexes = classify_skills(loaded)
     always_ids = {id(skill) for skill in always}
-    demand_ids = {id(skill) for skill in demand}
     for skill in loaded:
         if skill["unreadable"]:
             continue
         if not skill["model"]:
             excluded.append({"path": skill["shown"], "name": skill["name"],
                              "reason": "not-model-invoked", "scope": skill["scope"]})
-        elif id(skill) in demand_ids:
-            excluded.append({"path": skill["shown"], "name": skill["name"],
-                             "reason": "on-demand-skill", "scope": skill["scope"]})
         elif id(skill) in always_ids:
             categories["skill_catalog"].append({
                 "path": skill["shown"], "name": skill["name"], "scope": skill["scope"],
@@ -449,17 +424,15 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
     recommendation = None
     if count > FLAT_CATALOG_THRESHOLD:
         catalog_status = "fail"
+        recommendation = (
+            f"{count} always-loaded skills, above {FLAT_CATALOG_THRESHOLD}. Claude Code lists every "
+            "skill in the skills folder, even one an index links to. To group them as an "
+            "index/catalog skill loaded on demand, move the children out of the skills folder "
+            "(for example into the index's references/ folder, read when the index is invoked); "
+            "set disable-model-invocation: true on skills only run by hand."
+        )
         if has_index:
-            recommendation = (
-                f"{count} skills are still always loaded, above {FLAT_CATALOG_THRESHOLD}. "
-                "Move more under index/catalog skills so child descriptions load on demand."
-            )
-        else:
-            recommendation = (
-                f"Flat catalog of {count} always-loaded skills exceeds {FLAT_CATALOG_THRESHOLD}. "
-                "Group them under index/catalog skills that point at child skills loaded on demand "
-                "so only the index name and description stay evergreen."
-            )
+            recommendation += " The indexes listed here still leave their children installed as skills."
     elif unreadable_skills:
         catalog_status = "inconclusive"
     else:
@@ -468,7 +441,7 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
     skill_catalog = {
         "always_loaded_count": count,
         "count_is_partial": unreadable_skills,
-        "on_demand_count": len(demand),
+        "on_demand_count": 0,
         "threshold": FLAT_CATALOG_THRESHOLD,
         "flat": count > 0 and not has_index,
         "has_index": has_index,
@@ -628,7 +601,8 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
     if len(rare) >= RARE_CLUSTER_MIN:
         names = ", ".join(item["name"] for item in rare)
         base["cluster_recommendation"] = (
-            f"Collapse {names} into one index/catalog skill loaded on demand. "
+            f"Collapse {names} into one index/catalog skill loaded on demand: keep the index in the "
+            "skills folder and move these out of it, so only the index is listed. "
             "These always-loaded skills were invoked in under 1% of mined sessions or never invoked."
         )
     return base
