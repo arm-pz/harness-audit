@@ -514,7 +514,9 @@ class SkillInvocationTest(Case):
         )
 
     def _session(self, stem, events, raw=""):
-        lines = [json.dumps(event) for event in events]
+        # Every fixture session has one user turn, so it is a usable transcript.
+        opener = {"type": "user", "message": {"content": "hello"}}
+        lines = [json.dumps(event) for event in [opener, *events]]
         text = "\n".join(lines)
         if raw:
             text = f"{text}\n{raw}" if text else raw
@@ -798,7 +800,7 @@ class ClaudeContextTest(Case):
         _, report = self.fx.inventory("--no-user")
         self.assertEqual(report["skill_catalog"]["always_loaded_count"], 1)
         self.assertEqual(report["evergreen"]["categories"]["skill_catalog"]["items"][0]["name"], "linked")
-        write(self.fx.sessions / "s0.jsonl", "")
+        write(self.fx.sessions / "s0.jsonl", json.dumps({"type": "user", "message": {"content": "hi"}}) + "\n")
         _, mined = self.fx.mine("--no-user")
         self.assertEqual([r["name"] for r in mined["skill_invocations"]["rare"]], ["linked"])
 
@@ -810,6 +812,50 @@ class ClaudeContextTest(Case):
         self.assertEqual(report["evergreen"]["status"], "fail")
         self.assertEqual(report["evergreen"]["total_is_partial"], can_symlink())
         self.assertTrue(report["evergreen"]["high_impact"])
+
+
+class UsableSessionTest(Case):
+    def setUp(self):
+        super().setUp()
+        for i in range(12):
+            write(self.fx.root / ".claude" / "skills" / f"k{i}" / "SKILL.md",
+                  f"---\nname: k{i}\ndescription: x\n---\n")
+
+    def test_empty_and_junk_files_are_not_sessions(self):
+        for i in range(10):
+            write(self.fx.sessions / f"e{i}.jsonl", "")
+        write(self.fx.sessions / "junk.jsonl", "not json\n[1, 2]\n")
+        _, report = self.fx.mine("--no-user")
+        self.assertEqual(report["sessions"], 11)
+        self.assertEqual(report["usable_sessions"], 0)
+        self.assertEqual(report["unusable_files"], 11)
+        self.assertEqual(report["skill_invocations"]["status"], "inconclusive")
+        self.assertEqual(report["skill_invocations"]["rare"], [])
+
+    def test_empty_files_do_not_dilute_the_rate(self):
+        user = json.dumps({"type": "user", "message": {"content": "hi"}})
+        call = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Skill", "input": {"skill": "k0"}}]}})
+        write(self.fx.sessions / "real.jsonl", user + "\n" + call + "\n")
+        for i in range(120):
+            write(self.fx.sessions / f"e{i:03d}.jsonl", "")
+        _, report = self.fx.mine("--no-user")
+        rare = {r["name"]: r for r in report["skill_invocations"]["rare"]}
+        self.assertNotIn("k0", rare)  # 1 of 1 usable session, not 1 of 121 files
+        self.assertEqual(rare["k1"]["action"], "trial-remove")
+
+    def test_slash_command_counts_as_use_and_builtins_are_ignored(self):
+        slash = {"type": "user", "message": {"content":
+                 "<command-message>k0 is running</command-message>\n<command-name>/k0</command-name>"}}
+        builtin = {"type": "user", "message": {"content": "<command-name>/clear</command-name>"}}
+        for i in range(10):
+            events = [slash, builtin] if i == 0 else [{"type": "user", "message": {"content": "hi"}}]
+            write(self.fx.sessions / f"s{i}.jsonl", "\n".join(json.dumps(e) for e in events) + "\n")
+        _, report = self.fx.mine("--no-user")
+        by_name = {r["name"]: r for r in report["skill_invocations"]["by_skill"]}
+        self.assertEqual(by_name["k0"]["invocations"], 1)
+        self.assertNotIn("clear", by_name)
+        self.assertNotIn("k0", {r["name"] for r in report["skill_invocations"]["rare"]})
 
 
 class InstructionProfileTest(Case):

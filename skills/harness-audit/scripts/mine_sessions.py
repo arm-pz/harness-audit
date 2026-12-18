@@ -66,6 +66,19 @@ def user_text(record: dict):
     return text
 
 
+SLASH = re.compile(r"<command-name>\s*/?([^<\s]+)\s*</command-name>")
+
+
+def slash_commands(record: dict):
+    """Names typed as /name in a user turn (Claude Code records them in <command-name> tags)."""
+    if record.get("type") != "user":
+        return []
+    content = (record.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+    return SLASH.findall(content) if isinstance(content, str) else []
+
+
 def tokens(text: str) -> set:
     text = re.sub(r"[’']", "", text.lower())  # don't -> dont (a stopword)
     out = set()
@@ -135,7 +148,9 @@ def main() -> int:
         return 0
 
     candidates, tools, skill_calls = [], Counter(), []
+    usable = 0
     for f in files:
+        conversation = False
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 try:
@@ -144,6 +159,10 @@ def main() -> int:
                     continue
                 if not isinstance(rec, dict):
                     continue
+                if rec.get("type") in ("user", "assistant"):
+                    conversation = True
+                for name in slash_commands(rec):
+                    skill_calls.append({"name": name, "session": f.stem, "via": "slash"})
                 if rec.get("type") == "assistant":
                     for c in (rec.get("message") or {}).get("content") or []:
                         if isinstance(c, dict) and c.get("type") == "tool_use":
@@ -153,6 +172,7 @@ def main() -> int:
                                 skill_calls.append({
                                     "name": skill_name_from_input(c.get("input")),
                                     "session": f.stem,
+                                    "via": "skill-tool",
                                 })
                     continue
                 text = user_text(rec)
@@ -163,6 +183,12 @@ def main() -> int:
                 if CUE.search(text) and tokens(clean):
                     candidates.append({"session": f.stem, "text": clean[:300],
                                        "tokens": tokens(clean)})
+        usable += conversation
+
+    # Only files with at least one user or assistant record are sessions. Empty, truncated
+    # or non-transcript files are counted apart, so they cannot inflate the denominator.
+    result["usable_sessions"] = usable
+    result["unusable_files"] = len(files) - usable
 
     result["correction_candidates"] = len(candidates)
     groups = cluster(candidates)
@@ -180,7 +206,11 @@ def main() -> int:
     result["clusters"] = ranked[:top]
     result["tool_calls"] = dict(tools.most_common())
     _evergreen, _skill_catalog, catalog = catalog_for(root, skill_paths(root, include_user))
-    result["skill_invocations"] = invocation_report(len(files), skill_calls, catalog)
+    if usable == 0:
+        result["skill_invocations"] = invocation_report(
+            0, [], {}, skipped_reason="no usable session transcripts; skill-invocation check did not run")
+    else:
+        result["skill_invocations"] = invocation_report(usable, skill_calls, catalog)
     json.dump(result, sys.stdout, indent=2)
     print()
     return 0

@@ -555,6 +555,7 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
         "reason": None,
         "sessions": session_count,
         "total": len(calls),
+        "measured_from": "usable sessions; Skill tool calls and /name slash commands",
         "rate_threshold": INVOCATION_RATE_THRESHOLD,
         "min_sessions_for_remove": MIN_SESSIONS_FOR_REMOVE,
         "by_skill": [],
@@ -613,6 +614,8 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
         if matched:
             add(matched[0], session, False)
             continue
+        if call.get("via") == "slash":
+            continue  # built-in commands such as /clear are not skills
         add(raw, session, False)
 
     by_skill = []

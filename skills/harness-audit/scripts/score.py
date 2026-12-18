@@ -21,7 +21,9 @@ CHECKS = range(1, 7)
 
 
 def derived_inconclusive(inventory: dict, sessions) -> dict:
-    mined = (sessions or {}).get("sessions", 0)
+    sessions_data = sessions or {}
+    # Files with no user or assistant record are not sessions (0.2.0 counts them apart).
+    mined = sessions_data.get("usable_sessions", sessions_data.get("sessions", 0))
     usage = ("session mining skipped" if sessions is None
              else f"{mined} session(s) mined, fewer than 2")
     has_rules = bool(inventory.get("instruction_files") or inventory.get("rules"))
