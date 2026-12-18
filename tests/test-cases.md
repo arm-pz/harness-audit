@@ -14,6 +14,8 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 | 8 | "Review this PR for bugs" | consistent-code-review | harness-audit does not trigger | pass |
 | 9 | "My recruiter-lens skill fires on the wrong requests" | tune-skill | harness-audit does not trigger | pass |
 | 10 | "Audit my site's SEO" | searchfit-seo:seo-audit | shares "audit"; harness-audit does not trigger | pass |
+| 11 | "Which of my always-loaded skills are almost never invoked?" | harness-audit | mines sessions and flags the skill-invocation rate | pass (judged from the description) |
+| 12 | "Is my evergreen context over its token budget?" | harness-audit | inventory reports evergreen tokens against the budget | pass (judged from the description) |
 
 ## Boundary pairs
 
@@ -26,6 +28,8 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 | Spanning: "Clean up my harness, then add the guardrails it's missing" | harness-audit → portable-harness | audit first; `action: handoff` findings go over in the HARNESS-AUDIT HANDOFF block |
 
 ## Script tests (run)
+
+Automated as `python -m unittest tests.test_harness_audit`.
 
 - `inventory.py` on a fixture repo (140-line CLAUDE.md, 1 hook, 3 MCP servers, 1 rules file): totals correct.
 - `mine_sessions.py` on 4 fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; tool counts correct; a missing sessions folder returns a skip note with exit 0.
@@ -40,4 +44,11 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 - Tools present, mining skipped, no finding: check 4 inconclusive ("tool usage not checked"); a static `merge` finding still fails it.
 - Full harness, 12 sessions, no findings: 6/6. A `trial-remove` costs no point. A findings file can add an inconclusive reason but not clear a derived one.
 
-- Secret masking: API key, GitHub token and email in correction text appear as `[masked]` in both examples and shared terms; zero raw secrets in output.
+## Evergreen, catalog and invocation cases (run, tests/test_harness_audit.py)
+
+- Evergreen tokens are `ceil(chars/4)`, summed from the root files Claude Code loads (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, user `~/.claude/CLAUDE.md`) and their in-scope `@imports`, always-applied rules, and skill names and descriptions (not bodies). AGENTS.md and `.claude/AGENTS.md` count by default only when no CLAUDE.md, `.claude/CLAUDE.md` or CLAUDE.local.md exists, the user setting or `--instruction-files` can read both, CLAUDE only, or managed only, and an imported AGENTS.md counts once; imports stop after four hops; GEMINI.md and the like are excluded unless imported; an import in inline code or a code fence is ignored; an import outside scope is not read. Nested instruction files, path-scoped rules and `disable-model-invocation` skills are excluded; a skill an index links to still counts. Listing text is description plus `when_to_use`, cut at 1,536 characters. MCP is `not-measured`. Over 8,000 tokens fails; over 16,000 is high impact; an unreadable file gives a partial total that is `inconclusive` unless it already fails.
+- Flat catalog: 15 peer skills pass; 16 fail with an index/catalog recommendation that says to move children out of the skills folder. An index linking to 20 installed children still counts 21 and fails; links are reported under `indexes`. A skill installed by symlink (`npx skills add`) counts in the catalog and the invocation rate.
+- `mine_sessions.py` counts `Skill` calls by skill name alongside tool counts. Always-loaded project skills at 0 invocations, or under 1% of sessions, are flagged; exactly 1% is not. User-level skills are listed under `user_skills_not_judged`. Fewer than 10 sessions downgrades the action to `trial-remove`. Two or more rare skills recommend one index/catalog skill with the rest moved out of the skills folder. No transcripts, or only empty or broken files: status `inconclusive`, rare list empty. 120 empty files next to one real session do not dilute the rate. A `/name` slash command counts as use; `/clear` is ignored.
+- `score.py` fails check 3 on a measured overrun and check 4 on a catalog over 15 even with no finding; a rules-only budget is measured without instruction files.
+- `mine_sessions.py` on fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; a missing sessions folder returns a skip note with exit 0.
+- Secret masking: API key, GitHub token and email in correction text appear as `[masked]` in both examples and shared terms; zero raw secrets in output; rule text is counted without being printed.

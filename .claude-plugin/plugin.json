@@ -1,8 +1,8 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "harness-audit",
-  "version": "0.1.1",
-  "description": "Audit and prune an existing coding-agent harness: flags bloated CLAUDE.md/AGENTS.md, unproven and unenforced rules, unused MCP tools, stale docs, and corrections that recur across past Claude Code sessions, with diffs applied only after approval.",
+  "version": "0.2.0",
+  "description": "Audit and prune an existing coding-agent harness: flags bloated CLAUDE.md/AGENTS.md, an always-loaded evergreen token budget, unproven and unenforced rules, unused MCP tools, skills invoked in under 1% of sessions, flat skill catalogs, stale docs, and corrections that recur across past Claude Code sessions, with diffs applied only after approval.",
   "author": {
     "name": "arm-pz",
     "url": "https://github.com/arm-pz"

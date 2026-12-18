@@ -2,10 +2,13 @@
 """List an agent harness in a project and print it as JSON.
 
 Usage: python inventory.py <project-root> [--no-user] [--allow=<dir> ...]
+                            [--instruction-files=<claude-md-or-agents-md|claude-md-and-agents-md|claude-md|managed-only>]
 
 Finds instruction files, .claude/ rules, settings, hooks, MCP servers,
 skills, commands and agents, in the project and (unless --no-user) in
-~/.claude. Read-only. Standard library only.
+~/.claude. Also estimates always-loaded (evergreen) tokens for Claude Code
+and whether the skill catalog is a flat list over the size threshold.
+Read-only. Standard library only.
 
 Scope: symlinks are followed only to targets inside the project root and,
 unless --no-user, ~/.claude and ~/.agents (where `npx skills add -g` puts
@@ -17,8 +20,7 @@ import os
 import sys
 from pathlib import Path
 
-INSTRUCTION_NAMES = {"CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md",
-                     ".cursorrules", ".windsurfrules", "copilot-instructions.md"}
+from common import INSTRUCTION_NAMES, INSTRUCTION_PROFILES, build_reports, instruction_profile
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv",
              "venv", "__pycache__", ".next", "target", "vendor"}
 # Inside .claude/skills, rules, commands and agents a folder may be named build, dist or bin,
@@ -226,7 +228,25 @@ def main() -> int:
             proj = (user_cfg.get("projects") or {}).get(str(root)) or {}
             report["mcp_servers"].extend(mcp_from(proj, "user:.claude.json(project)"))
 
+    flag = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--instruction-files=")), None)
+    if flag and flag not in INSTRUCTION_PROFILES:
+        print(f"--instruction-files must be one of: {', '.join(INSTRUCTION_PROFILES)}", file=sys.stderr)
+        return 2
+    user_settings = load_json(home / ".claude" / "settings.json", scope) if include_user else None
+    profile = instruction_profile(user_settings, flag)
+
     report["instruction_files"].sort(key=lambda x: -x["lines"])
+    evergreen, skill_catalog, _catalog = build_reports(
+        root,
+        report["instruction_files"],
+        report["rules"],
+        [item["path"] for item in report["skills"]],
+        report["mcp_servers"],
+        allows=scope.allows,
+        profile=profile,
+    )
+    report["evergreen"] = evergreen
+    report["skill_catalog"] = skill_catalog
     report["totals"] = {
         "instruction_lines": sum(max(f["lines"], 0) for f in report["instruction_files"]),
         "rule_lines": sum(max(f["lines"], 0) for f in report["rules"]),
@@ -234,6 +254,7 @@ def main() -> int:
         "mcp_servers": len(report["mcp_servers"]),
         "skills": len(report["skills"]),
         "skipped": len(report["skipped"]),
+        "evergreen_tokens": evergreen["total_tokens"],
     }
     json.dump(report, sys.stdout, indent=2)
     print()

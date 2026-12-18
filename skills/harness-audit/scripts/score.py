@@ -10,7 +10,8 @@ Leave out --sessions when session mining was skipped. Standard library only.
 A check fails when it has a finding at delete, enforce, add-rule, merge, remove-tool or
 handoff level; trial-remove costs nothing. A check with no failing finding passes only if it
 had something to examine. What it needs is derived from the inventory and sessions, and the
-findings file can add reasons but never clear a derived one.
+findings file can add reasons but never clear a derived one. Failures the scripts measured
+(evergreen budget, flat catalog, a rare skill at remove-tool) count even if no finding names them.
 """
 import json
 import sys
@@ -20,7 +21,9 @@ CHECKS = range(1, 7)
 
 
 def derived_inconclusive(inventory: dict, sessions) -> dict:
-    mined = (sessions or {}).get("sessions", 0)
+    sessions_data = sessions or {}
+    # Files with no user or assistant record are not sessions (0.2.0 counts them apart).
+    mined = sessions_data.get("usable_sessions", sessions_data.get("sessions", 0))
     usage = ("session mining skipped" if sessions is None
              else f"{mined} session(s) mined, fewer than 2")
     has_rules = bool(inventory.get("instruction_files") or inventory.get("rules"))
@@ -30,15 +33,36 @@ def derived_inconclusive(inventory: dict, sessions) -> dict:
         out[1] = f"corrections not checked: {usage}"
     if not has_rules:
         out[2] = out[5] = "no instruction files or rules files to examine"
+    evergreen = inventory.get("evergreen") or {}
+    catalog = inventory.get("skill_catalog") or {}
+    if not inventory.get("instruction_files") and not evergreen.get("total_tokens"):
+        out[3] = "no instruction files and no always-loaded context to measure"
+    elif evergreen.get("status") == "inconclusive":
+        out[3] = ("evergreen budget not fully measured; unreadable: "
+                  + ", ".join(evergreen.get("unreadable") or []))
     if not inventory.get("instruction_files"):
-        out[3] = "no instruction files to measure"
         out[6] = "no instruction files, so no references to verify"
     if not has_tools:
         out[4] = "no MCP servers or skills to assess"
+    elif catalog.get("status") == "inconclusive":
+        out[4] = "flat-catalog count not fully measured: a skill file could not be read"
     elif mined < 2:
         # Static overlap can still be judged, but zero calls observed is not the same as
         # usage not checked, so a check 4 with no finding here has not passed.
         out[4] = f"tool usage not checked: {usage}; no overlap found"
+    return out
+
+
+def derived_failing(inventory: dict, sessions) -> dict:
+    """Failures the scripts measured. A findings file cannot clear them by leaving them out."""
+    out = {}
+    if (inventory.get("evergreen") or {}).get("status") == "fail":
+        out[3] = "evergreen budget over 8,000 tokens"
+    if (inventory.get("skill_catalog") or {}).get("status") == "fail":
+        out[4] = "more than 15 always-loaded skills"
+    rare = ((sessions or {}).get("skill_invocations") or {}).get("rare") or []
+    if any(r.get("action") == "remove-tool" for r in rare):
+        out[4] = "always-loaded skill invoked in under 1% of 10+ sessions"
     return out
 
 
@@ -48,6 +72,7 @@ def score(inventory: dict, findings: dict, sessions=None) -> dict:
         unclear.setdefault(int(key), reason)
     failing = {int(f["check"]) for f in findings.get("findings") or []
                if f.get("action") in COSTS_A_POINT}
+    failing |= set(derived_failing(inventory, sessions))
     checks = {}
     for n in CHECKS:
         if n in failing:
