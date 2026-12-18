@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
 """List an agent harness in a project and print it as JSON.
 
-Usage: python inventory.py <project-root> [--no-user]
+Usage: python inventory.py <project-root> [--no-user] [--allow=<dir> ...]
 
 Finds instruction files, .claude/ rules, settings, hooks, MCP servers,
 skills, commands and agents, in the project and (unless --no-user) in
-~/.claude. Also estimates always-loaded (evergreen) tokens and whether
-the skill catalog is a flat list over the size threshold. Read-only.
-Standard library only.
+~/.claude. Also estimates always-loaded (evergreen) tokens for Claude Code
+and whether the skill catalog is a flat list over the size threshold.
+Read-only. Standard library only.
+
+Scope: symlinks are followed only to targets inside the project root and,
+unless --no-user, ~/.claude and ~/.agents (where `npx skills add -g` puts
+skills). Each --allow=<dir> adds a root. A link whose target is outside
+every root is never opened or entered; it is listed under "skipped".
 """
 import json
+import os
 import sys
 from pathlib import Path
 
-from common import (
-    INSTRUCTION_NAMES,
-    build_reports,
-    estimate_tokens,
-    iter_skill_files,
-    mcp_entry_text,
-)
+from common import INSTRUCTION_NAMES, build_reports
 SKIP_DIRS = {".git", "node_modules", "bin", "obj", "dist", "build", ".venv",
              "venv", "__pycache__", ".next", "target", "vendor"}
+# Inside .claude/skills, rules, commands and agents a folder may be named build, dist or bin,
+# so only these are skipped there.
+HARNESS_SKIP_DIRS = {".git", "node_modules"}
+MAX_DEPTH = 12
 
 
 def line_count(path: Path) -> int:
@@ -31,15 +35,45 @@ def line_count(path: Path) -> int:
         return -1
 
 
-def walk(root: Path, max_depth: int = 6):
-    stack = [(root, 0)]
+class Scope:
+    """The roots the inventory may read. Every path is resolved and checked before it is opened."""
+
+    def __init__(self, roots):
+        self.roots = [os.path.realpath(r) for r in roots]
+        self.skipped = []
+
+    def allows(self, path) -> bool:
+        real = os.path.realpath(path)
+        for r in self.roots:
+            try:
+                if os.path.commonpath([real, r]) == r:
+                    return True
+            except ValueError:  # different drives on Windows
+                continue
+        self.skip(path, "symlink target outside scope")
+        return False
+
+    def skip(self, path, reason: str):
+        entry = {"path": str(path), "target": os.path.realpath(path), "reason": reason}
+        if entry not in self.skipped:
+            self.skipped.append(entry)
+
+
+def walk(root: Path, scope: Scope, max_depth: int = 6):
+    stack, seen = [(root, 0)], set()
     while stack:
         current, depth = stack.pop()
+        real = os.path.realpath(current)
+        if real in seen:
+            continue
+        seen.add(real)
         try:
             entries = list(current.iterdir())
         except OSError:
             continue
         for entry in entries:
+            if entry.is_symlink() and not scope.allows(entry):
+                continue
             if entry.is_dir():
                 if entry.name not in SKIP_DIRS and depth < max_depth:
                     stack.append((entry, depth + 1))
@@ -47,7 +81,59 @@ def walk(root: Path, max_depth: int = 6):
                 yield entry
 
 
-def load_json(path: Path):
+def find_files(folder: Path, name_or_suffix: str, scope: Scope):
+    """Files under folder matching a name ("SKILL.md") or suffix (".md"), in-scope symlinks followed.
+
+    Path.rglob does not follow symlinked folders, and `npx skills add` installs each skill into
+    .claude/skills as a symlink to .agents/skills/<name>, so rglob would count those skills as 0.
+    A folder or file is checked against the scope before it is entered or read. A folder is not
+    entered again from inside itself, so a symlink loop stops, but two links to the same skill
+    are both listed, because the agent loads it under both names. Broken links are skipped.
+    """
+    if not folder.is_dir() or not scope.allows(folder):
+        return []
+    found = []
+
+    def wanted(name: str) -> bool:
+        return name == name_or_suffix or (name_or_suffix.startswith(".") and name.endswith(name_or_suffix))
+
+    def visit(current: Path, ancestors: frozenset, depth: int):
+        real = os.path.realpath(current)
+        if real in ancestors or depth > MAX_DEPTH:
+            return
+        ancestors = ancestors | {real}
+        try:
+            names = sorted(os.listdir(current))
+        except OSError:
+            return
+        for name in names:
+            path = current / name
+            if path.is_symlink() and not path.exists():
+                scope.skip(path, "broken symlink")
+                continue
+            if path.is_dir():
+                if name not in HARNESS_SKIP_DIRS and scope.allows(path):
+                    visit(path, ancestors, depth + 1)
+            elif wanted(name) and scope.allows(path):
+                found.append(path)
+
+    visit(folder, frozenset(), 0)
+    return sorted(found)
+
+
+def file_entry(path: Path, base: Path):
+    """A listed file; linked_to names where it really lives when any symlink on its path moves it."""
+    entry = {"path": str(path), "lines": line_count(path)}
+    real = os.path.realpath(path)
+    unlinked = os.path.join(os.path.realpath(base), os.path.relpath(path, base))
+    if os.path.normcase(real) != os.path.normcase(unlinked):
+        entry["linked_to"] = real
+    return entry
+
+
+def load_json(path: Path, scope: Scope):
+    if not path.exists() or not scope.allows(path):
+        return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -67,26 +153,17 @@ def hooks_from(settings: dict, source: str):
 
 def mcp_from(config: dict, source: str):
     servers = (config or {}).get("mcpServers") or {}
-    out = []
-    for name, spec in servers.items():
-        spec = spec if isinstance(spec, dict) else {}
-        text = mcp_entry_text(name, spec)
-        out.append({
-            "source": source,
-            "name": name,
-            "command": spec.get("command") or spec.get("url", ""),
-            "chars": len(text),
-            "tokens": estimate_tokens(text),
-        })
-    return out
+    return [{"source": source, "name": name,
+             "command": (spec or {}).get("command") or (spec or {}).get("url", "")}
+            for name, spec in servers.items()]
 
 
-def scan_claude_dir(base: Path, label: str, report: dict, root: Path):
-    if not base.is_dir():
+def scan_claude_dir(base: Path, label: str, report: dict, scope: Scope):
+    if not base.is_dir() or not scope.allows(base):
         return
     for name in ("settings.json", "settings.local.json"):
         path = base / name
-        data = load_json(path)
+        data = load_json(path, scope)
         if data is not None:
             report["settings"].append(str(path))
             report["hooks"].extend(hooks_from(data, f"{label}:{name}"))
@@ -98,10 +175,12 @@ def scan_claude_dir(base: Path, label: str, report: dict, root: Path):
     for kind in ("rules", "commands", "agents"):
         folder = base / kind
         if folder.is_dir():
-            for f in sorted(folder.rglob("*.md")):
-                report[kind].append({"path": str(f), "lines": line_count(f)})
-    for f in iter_skill_files(base):
-        report["skills"].append({"path": str(f), "lines": line_count(f)})
+            for f in find_files(folder, ".md", scope):
+                report[kind].append(file_entry(f, base))
+    skills = base / "skills"
+    if skills.is_dir():
+        for f in find_files(skills, "SKILL.md", scope):
+            report["skills"].append(file_entry(f, base))
 
 
 def main() -> int:
@@ -111,12 +190,17 @@ def main() -> int:
         return 2
     root = Path(args[0]).resolve()
     include_user = "--no-user" not in sys.argv
+    home = Path.home()
+    roots = [root] + ([home / ".claude", home / ".agents", home / ".claude.json"] if include_user else [])
+    roots += [Path(a.split("=", 1)[1]).expanduser() for a in sys.argv[1:] if a.startswith("--allow=")]
+    scope = Scope(roots)
 
     report = {"project": str(root), "instruction_files": [], "settings": [],
               "hooks": [], "mcp_servers": [], "permissions": {}, "rules": [],
-              "commands": [], "agents": [], "skills": [], "lint_and_ci": []}
+              "commands": [], "agents": [], "skills": [], "lint_and_ci": [],
+              "scope": scope.roots, "skipped": scope.skipped}
 
-    for f in walk(root):
+    for f in walk(root, scope):
         if f.name in INSTRUCTION_NAMES:
             report["instruction_files"].append(
                 {"path": str(f.relative_to(root)), "lines": line_count(f)})
@@ -126,19 +210,18 @@ def main() -> int:
                 or ".github/workflows" in str(f).replace("\\", "/"):
             report["lint_and_ci"].append(str(f.relative_to(root)))
 
-    mcp = load_json(root / ".mcp.json")
+    mcp = load_json(root / ".mcp.json", scope)
     if mcp is not None:
         report["mcp_servers"].extend(mcp_from(mcp, "project:.mcp.json"))
-    scan_claude_dir(root / ".claude", "project", report, root)
+    scan_claude_dir(root / ".claude", "project", report, scope)
 
     if include_user:
-        home = Path.home()
         user_md = home / ".claude" / "CLAUDE.md"
-        if user_md.is_file():
+        if user_md.is_file() and scope.allows(user_md):
             report["instruction_files"].append(
                 {"path": str(user_md), "lines": line_count(user_md)})
-        scan_claude_dir(home / ".claude", "user", report, root)
-        user_cfg = load_json(home / ".claude.json")
+        scan_claude_dir(home / ".claude", "user", report, scope)
+        user_cfg = load_json(home / ".claude.json", scope)
         if user_cfg is not None:
             report["mcp_servers"].extend(mcp_from(user_cfg, "user:.claude.json"))
             proj = (user_cfg.get("projects") or {}).get(str(root)) or {}
@@ -151,6 +234,7 @@ def main() -> int:
         report["rules"],
         [item["path"] for item in report["skills"]],
         report["mcp_servers"],
+        allows=scope.allows,
     )
     report["evergreen"] = evergreen
     report["skill_catalog"] = skill_catalog
@@ -160,6 +244,7 @@ def main() -> int:
         "hooks": len(report["hooks"]),
         "mcp_servers": len(report["mcp_servers"]),
         "skills": len(report["skills"]),
+        "skipped": len(report["skipped"]),
         "evergreen_tokens": evergreen["total_tokens"],
     }
     json.dump(report, sys.stdout, indent=2)

@@ -1,17 +1,25 @@
 """Shared measurements for the harness-audit scripts. Standard library only.
 
-Evergreen tokens are ceil(chars/4) over context that is loaded on every
-turn: the root instruction file, always-applied rules, always-loaded skill
-names and descriptions, and MCP server entries. Skill bodies are not
+Evergreen tokens are ceil(chars/4) over what Claude Code loads on every
+turn: the project CLAUDE.md, CLAUDE.local.md and .claude/CLAUDE.md, the
+user ~/.claude/CLAUDE.md, files they pull in with @imports, always-applied
+rules, and always-loaded skill names and descriptions. Other agents' files
+(AGENTS.md, GEMINI.md, .cursorrules ...) are not loaded by Claude Code
+unless imported, so they stay out of the total. Skill bodies are not
 evergreen. A skill listed by an always-loaded index (frontmatter `skills`,
 `children` or `catalog`, or a markdown link to its SKILL.md) is on demand.
 
-Thresholds follow Perplexity's 17 Dec 2026 harness notes ("The emerging
-computer architecture of intelligence"): the rebuilt catalog median is 15
-skills, skills invoked in under 1% of sessions were collapsed into one
-catalog, and five-figure always-loaded skill payloads went unused. 8,000
-tokens is the project-scale budget (root map, rules, skill catalog, MCP).
-Over 16,000 is high impact.
+MCP tools are evergreen too, but what the model sees is each server's tool
+names, descriptions and schemas, which only the running server reports.
+The config entry (command, args, url) is never shown to the model, so it
+is not counted: MCP is reported as not measured, with a server count.
+
+Perplexity's 17 Dec 2026 harness notes ("The emerging computer
+architecture of intelligence") report a median session catalog cut from
+41 skills to 15, skills loaded in every session but invoked in under 1%
+of them, an evergreen cut of over 10,000 tokens and skill payloads above
+20,000 tokens. The 15-skill and 1% thresholds come from there. The 8,000
+and 16,000 token budgets are this skill's own choice, not Perplexity's.
 """
 import os
 import re
@@ -28,6 +36,10 @@ INSTRUCTION_NAMES = {
     "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "GEMINI.md",
     ".cursorrules", ".windsurfrules", "copilot-instructions.md",
 }
+# Project-relative paths Claude Code loads on every turn.
+CLAUDE_ROOT_FILES = {"CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"}
+IMPORT = re.compile(r"(?:^|\s)@((?:~/|\.{1,2}/|/)?[\w.-][^\s`)\]]*)")
+MAX_IMPORT_DEPTH = 5
 CHILD_KEYS = ("skills", "children", "catalog")
 SKILL_LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+SKILL\.md)[^)]*\)")
 KEY_LINE = re.compile(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$")
@@ -39,19 +51,6 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return (len(text) + 3) // 4
-
-
-def mcp_entry_text(name: str, spec: dict) -> str:
-    """Text of an MCP entry that sits in the prompt. Env values are omitted."""
-    parts = [str(name)]
-    spec = spec or {}
-    for key in ("command", "url", "type"):
-        value = spec.get(key)
-        if value:
-            parts.append(str(value))
-    for arg in spec.get("args") or []:
-        parts.append(str(arg))
-    return " ".join(parts)
 
 
 def read_text(path: Path):
@@ -66,13 +65,6 @@ def display_path(path: Path, root: Path) -> str:
         return path.absolute().relative_to(root.absolute()).as_posix()
     except ValueError:
         return str(path)
-
-
-def iter_skill_files(claude_dir: Path):
-    folder = claude_dir / "skills"
-    if not folder.is_dir():
-        return []
-    return sorted(p for p in folder.rglob("SKILL.md") if not p.is_dir())
 
 
 def _unquote(value: str) -> str:
@@ -292,56 +284,90 @@ def _item_sort(item):
     return (item.get("path") or item.get("name") or "", item.get("source", ""))
 
 
-def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers):
-    """Return (evergreen, skill_catalog) for one inventory run."""
-    categories = {
-        "root_instructions": [],
-        "rules": [],
-        "skill_catalog": [],
-        "mcp_servers": [],
-    }
-    excluded = []
-    unreadable_context = False
-    unreadable_skills = False
+def _scope_of(path: Path, root: Path) -> str:
+    try:
+        path.absolute().relative_to(root.absolute())
+        return "project"
+    except ValueError:
+        return "user"
 
+
+def _imports(text: str, path: Path):
+    """@path imports outside code fences and inline code, resolved against the file's folder."""
+    out, fenced = [], False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        line = re.sub(r"`[^`]*`", "", line)
+        for match in IMPORT.finditer(line):
+            ref = match.group(1).rstrip(".,;:")
+            target = Path(ref).expanduser() if ref.startswith("~") else path.parent / ref
+            out.append(Path(os.path.normpath(str(target))))
+    return out
+
+
+def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers, allows=None):
+    """Return (evergreen, skill_catalog, catalog) for one inventory run.
+
+    `allows(path)` is the inventory's scope check; an @import outside it is not read.
+    """
+    allows = allows or (lambda _path: True)
+    categories = {"root_instructions": [], "rules": [], "skill_catalog": []}
+    excluded = []
+    unreadable = []
+
+    loaded_paths = []
     for entry in instruction_files:
         raw = Path(entry["path"])
         path = raw if raw.is_absolute() else root / raw
-        shown = raw.as_posix() if not raw.is_absolute() else display_path(path, root)
-        under = False
-        try:
-            rel = path.absolute().relative_to(root.absolute())
-            under = True
-            at_root = len(rel.parts) == 1
-            shown = rel.as_posix()
-        except ValueError:
-            at_root = False
-        if under and not at_root:
-            excluded.append({"path": shown, "reason": "nested-instruction"})
+        scope = _scope_of(path, root)
+        shown = display_path(path, root)
+        if scope == "user":
+            claude = path.name == "CLAUDE.md"
+        else:
+            claude = shown in CLAUDE_ROOT_FILES
+            if not claude and path.name in ("CLAUDE.md", "CLAUDE.local.md"):
+                excluded.append({"path": shown, "reason": "nested-instruction"})
+                continue
+        if not claude:
+            excluded.append({"path": shown, "reason": "not-loaded-by-claude-code", "scope": scope})
             continue
+        loaded_paths.append((path, None, 0))
+
+    seen = set()
+    while loaded_paths:
+        path, imported_by, depth = loaded_paths.pop(0)
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        shown = display_path(path, root)
+        scope = _scope_of(path, root)
         text = read_text(path)
         if text is None:
-            unreadable_context = True
-            excluded.append({"path": shown, "reason": "unreadable", "scope": "project" if under else "user"})
+            unreadable.append(shown)
+            excluded.append({"path": shown, "reason": "unreadable", "scope": scope})
             continue
-        categories["root_instructions"].append({
-            "path": shown,
-            "scope": "project" if under else "user",
-            "chars": len(text),
-            "tokens": estimate_tokens(text),
-        })
+        item = {"path": shown, "scope": scope, "chars": len(text), "tokens": estimate_tokens(text)}
+        if imported_by:
+            item["imported_by"] = imported_by
+        categories["root_instructions"].append(item)
+        if depth >= MAX_IMPORT_DEPTH:
+            continue
+        for target in _imports(text, path):
+            if target.is_file() and allows(target):
+                loaded_paths.append((target, shown, depth + 1))
 
     for entry in rules:
         path = Path(entry["path"])
         shown = display_path(path, root)
-        try:
-            path.absolute().relative_to(root.absolute())
-            scope = "project"
-        except ValueError:
-            scope = "user"
+        scope = _scope_of(path, root)
         text = read_text(path)
         if text is None:
-            unreadable_context = True
+            unreadable.append(shown)
             excluded.append({"path": shown, "reason": "unreadable", "scope": scope})
             continue
         meta, _body = parse_frontmatter(text)
@@ -349,26 +375,18 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
         if reason:
             excluded.append({"path": shown, "reason": reason, "scope": scope})
             continue
-        categories["rules"].append({
-            "path": shown,
-            "scope": scope,
-            "chars": len(text),
-            "tokens": estimate_tokens(text),
-        })
+        categories["rules"].append({"path": shown, "scope": scope,
+                                    "chars": len(text), "tokens": estimate_tokens(text)})
 
     loaded = [_load_skill(Path(path), root) for path in skill_paths]
+    unreadable_skills = False
     for skill in loaded:
-        scope = "user"
-        try:
-            skill["path"].absolute().relative_to(root.absolute())
-            scope = "project"
-        except ValueError:
-            scope = "user"
-        skill["scope"] = scope
+        skill["scope"] = _scope_of(skill["path"], root)
         if skill["unreadable"]:
-            unreadable_context = True
             unreadable_skills = True
-            excluded.append({"path": skill["shown"], "name": skill["name"], "reason": "unreadable", "scope": scope})
+            unreadable.append(skill["shown"])
+            excluded.append({"path": skill["shown"], "name": skill["name"],
+                             "reason": "unreadable", "scope": skill["scope"]})
     always, demand, indexes = classify_skills(loaded)
     always_ids = {id(skill) for skill in always}
     demand_ids = {id(skill) for skill in demand}
@@ -376,74 +394,60 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
         if skill["unreadable"]:
             continue
         if not skill["model"]:
-            excluded.append({
-                "path": skill["shown"], "name": skill["name"],
-                "reason": "not-model-invoked", "scope": skill["scope"],
-            })
-            continue
-        if id(skill) in demand_ids:
-            excluded.append({
-                "path": skill["shown"], "name": skill["name"],
-                "reason": "on-demand-skill", "scope": skill["scope"],
-            })
-            continue
-        if id(skill) in always_ids:
+            excluded.append({"path": skill["shown"], "name": skill["name"],
+                             "reason": "not-model-invoked", "scope": skill["scope"]})
+        elif id(skill) in demand_ids:
+            excluded.append({"path": skill["shown"], "name": skill["name"],
+                             "reason": "on-demand-skill", "scope": skill["scope"]})
+        elif id(skill) in always_ids:
             categories["skill_catalog"].append({
-                "path": skill["shown"],
-                "name": skill["name"],
-                "scope": skill["scope"],
-                "chars": skill["chars"],
-                "tokens": skill["tokens"],
+                "path": skill["shown"], "name": skill["name"], "scope": skill["scope"],
+                "chars": skill["chars"], "tokens": skill["tokens"],
             })
-
-    for server in mcp_servers:
-        categories["mcp_servers"].append({
-            "name": server.get("name", ""),
-            "source": server.get("source", ""),
-            "chars": server.get("chars", 0),
-            "tokens": server.get("tokens", 0),
-        })
 
     for key in categories:
         categories[key].sort(key=_item_sort)
     excluded.sort(key=lambda item: (item.get("path", ""), item.get("reason", "")))
 
-    def pack(items):
-        return {"tokens": sum(item["tokens"] for item in items), "items": items}
+    packed = {key: {"tokens": sum(i["tokens"] for i in items), "items": items}
+              for key, items in categories.items()}
+    packed["mcp_servers"] = {
+        "tokens": None,
+        "status": "not-measured",
+        "servers": len(mcp_servers),
+        "reason": "tool names, descriptions and schemas come from the running server; "
+                  "the config entry is not what the model sees",
+    }
+    total = sum(cat["tokens"] for key, cat in packed.items() if key != "mcp_servers")
 
-    packed = {key: pack(items) for key, items in categories.items()}
-    total = sum(cat["tokens"] for cat in packed.values())
-    if unreadable_context:
-        status = "skipped"
-        over_budget = None
-        high_impact = None
-    elif total > EVERGREEN_TOKEN_BUDGET:
-        status = "fail"
-        over_budget = True
-        high_impact = total > EVERGREEN_HIGH_IMPACT
+    # Unreadable files can only add tokens. A total already over budget fails anyway;
+    # otherwise the budget was not fully measured, so it is inconclusive, not a pass.
+    if total > EVERGREEN_TOKEN_BUDGET:
+        status, over_budget, high_impact = "fail", True, total > EVERGREEN_HIGH_IMPACT
+    elif unreadable:
+        status, over_budget, high_impact = "inconclusive", None, None
     else:
-        status = "pass"
-        over_budget = False
-        high_impact = False
+        status, over_budget, high_impact = "pass", False, False
 
     evergreen = {
+        "agent": "claude-code",
         "method": "ceil(chars/4)",
         "budget_tokens": EVERGREEN_TOKEN_BUDGET,
         "high_impact_tokens": EVERGREEN_HIGH_IMPACT,
         "total_tokens": total,
+        "total_is_partial": bool(unreadable),
         "over_budget": over_budget,
         "high_impact": high_impact,
         "status": status,
+        "unreadable": sorted(set(unreadable)),
         "categories": packed,
         "excluded": excluded,
     }
 
     count = len(always)
     has_index = bool(indexes)
-    if unreadable_skills:
-        catalog_status = "skipped"
-        recommendation = None
-    elif count > FLAT_CATALOG_THRESHOLD:
+    recommendation = None
+    if count > FLAT_CATALOG_THRESHOLD:
         catalog_status = "fail"
         if has_index:
             recommendation = (
@@ -456,15 +460,17 @@ def build_reports(root: Path, instruction_files, rules, skill_paths, mcp_servers
                 "Group them under index/catalog skills that point at child skills loaded on demand "
                 "so only the index name and description stay evergreen."
             )
+    elif unreadable_skills:
+        catalog_status = "inconclusive"
     else:
         catalog_status = "pass"
-        recommendation = None
 
     skill_catalog = {
         "always_loaded_count": count,
+        "count_is_partial": unreadable_skills,
         "on_demand_count": len(demand),
         "threshold": FLAT_CATALOG_THRESHOLD,
-        "flat": count > 0 and not has_index and not unreadable_skills,
+        "flat": count > 0 and not has_index,
         "has_index": has_index,
         "status": catalog_status,
         "indexes": indexes,
@@ -524,23 +530,24 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
         "cluster_recommendation": None,
     }
     if skipped_reason:
-        base["status"] = "skipped"
+        base["status"] = "inconclusive"
         base["reason"] = skipped_reason
         base["total"] = 0
         return base
     if catalog.get("unreadable"):
-        base["status"] = "skipped"
-        base["reason"] = "skill catalog could not be read; skill-invocation check did not run"
-        base["by_skill"] = []
-        base["rare"] = []
-        return base
+        # Rates are still computed for the skills that could be read.
+        base["reason"] = "some skill files could not be read; their invocations are listed by raw name"
+    base["user_skills_not_judged"] = []
 
     always_names = []
+    user_scope = set()
     seen = set()
     for skill in catalog.get("always") or []:
         if skill["name"] not in seen:
             always_names.append(skill["name"])
             seen.add(skill["name"])
+            if skill.get("scope") == "user":
+                user_scope.add(skill["name"])
     demand_names = []
     seen_demand = set()
     for skill in catalog.get("on_demand") or []:
@@ -588,10 +595,17 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
             "sessions": hit,
             "session_rate": rate,
             "always_loaded": bucket["always_loaded"],
+            "scope": "user" if name in user_scope else "project",
         }
         by_skill.append(row)
         under = session_count > 0 and hit * 100 < session_count
-        if bucket["always_loaded"] and (bucket["invocations"] == 0 or under):
+        rare_here = bucket["always_loaded"] and (bucket["invocations"] == 0 or under)
+        if rare_here and name in user_scope:
+            # A user-level skill loads in every project, but only this project's sessions
+            # were mined, so a low rate here says nothing about its use elsewhere.
+            base["user_skills_not_judged"].append(name)
+            continue
+        if rare_here:
             if bucket["invocations"] == 0:
                 reason = f"0 invocations across {session_count} mined sessions"
             else:
@@ -620,10 +634,6 @@ def invocation_report(session_count: int, calls: list, catalog: dict, skipped_re
     return base
 
 
-def catalog_for(root: Path, include_user: bool):
-    """Skill catalog only, for the session miner."""
-    paths = list(iter_skill_files(root / ".claude"))
-    if include_user:
-        paths.extend(iter_skill_files(Path.home() / ".claude"))
-    evergreen, skill_catalog, catalog = build_reports(root, [], [], paths, [])
-    return evergreen, skill_catalog, catalog
+def catalog_for(root: Path, skill_paths):
+    """Skill catalog only, for the session miner. skill_paths come from inventory.find_files."""
+    return build_reports(root, [], [], skill_paths, [])

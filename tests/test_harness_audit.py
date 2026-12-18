@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = REPO / "skills" / "harness-audit" / "scripts"
 INVENTORY = SCRIPTS / "inventory.py"
 MINE = SCRIPTS / "mine_sessions.py"
+SCORE = SCRIPTS / "score.py"
 
 
 def estimate_tokens(text: str) -> int:
@@ -24,18 +25,6 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return (len(text) + 3) // 4
-
-
-def mcp_text(name, spec) -> str:
-    """Always-loaded MCP entry text. Env values are not model context."""
-    parts = [name]
-    for key in ("command", "url", "type"):
-        value = (spec or {}).get(key)
-        if value:
-            parts.append(str(value))
-    for arg in (spec or {}).get("args") or []:
-        parts.append(str(arg))
-    return " ".join(parts)
 
 
 def skill_text(name: str, description: str) -> str:
@@ -163,15 +152,20 @@ class EvergreenTokenTest(Case):
         self.assertFalse(evergreen["over_budget"])
         self.assertFalse(evergreen["high_impact"])
         self.assertEqual(report["totals"]["evergreen_tokens"], 0)
-        for name in ("root_instructions", "rules", "skill_catalog", "mcp_servers"):
+        for name in ("root_instructions", "rules", "skill_catalog"):
             self.assertEqual(evergreen["categories"][name]["tokens"], 0)
             self.assertEqual(evergreen["categories"][name]["items"], [])
+        mcp = evergreen["categories"]["mcp_servers"]
+        self.assertIsNone(mcp["tokens"])
+        self.assertEqual(mcp["status"], "not-measured")
 
     def test_ceil_chars_over_4_and_category_sum(self):
         root = "abcde"  # 5 chars -> 2 tokens
         rule = "abcdefgh"  # 8 -> 2
         write(self.fx.root / "CLAUDE.md", root)
-        write(self.fx.root / "GEMINI.md", "abcd")  # 4 -> 1, also a root instruction
+        write(self.fx.root / ".claude" / "CLAUDE.md", "abcd")  # 4 -> 1, loaded every turn
+        write(self.fx.root / "GEMINI.md", "g" * 400)  # another agent's file: not counted
+        write(self.fx.root / "AGENTS.md", "a" * 400)  # not counted unless imported
         write(self.fx.root / "sub" / "CLAUDE.md", "n" * 400)
         write(self.fx.root / ".github" / "copilot-instructions.md", "n" * 400)
         write(self.fx.root / ".claude" / "rules" / "always.md", rule)
@@ -198,22 +192,20 @@ class EvergreenTokenTest(Case):
         root_tokens = estimate_tokens(root) + estimate_tokens("abcd")
         rule_tokens = estimate_tokens(rule)
         skill_tokens = estimate_tokens(skill_text("alpha", "Hi"))
-        server_tokens = estimate_tokens(mcp_text("secret-srv", spec))
         self.assertEqual(cats["root_instructions"]["tokens"], root_tokens)
         self.assertEqual(cats["rules"]["tokens"], rule_tokens)
         self.assertEqual(cats["skill_catalog"]["tokens"], skill_tokens)
-        self.assertEqual(cats["mcp_servers"]["tokens"], server_tokens)
-        self.assertEqual(
-            evergreen["total_tokens"],
-            root_tokens + rule_tokens + skill_tokens + server_tokens,
-        )
+        self.assertIsNone(cats["mcp_servers"]["tokens"])
+        self.assertEqual(cats["mcp_servers"]["servers"], 1)
+        self.assertEqual(evergreen["total_tokens"], root_tokens + rule_tokens + skill_tokens)
         self.assertEqual(report["totals"]["evergreen_tokens"], evergreen["total_tokens"])
         self.assertEqual(evergreen["status"], "pass")
         self.assertFalse(evergreen["over_budget"])
         reasons = {item["reason"] for item in evergreen["excluded"]}
         self.assertIn("nested-instruction", reasons)
+        self.assertIn("not-loaded-by-claude-code", reasons)
         paths = {item["path"] for item in cats["root_instructions"]["items"]}
-        self.assertEqual(paths, {"CLAUDE.md", "GEMINI.md"})
+        self.assertEqual(paths, {"CLAUDE.md", ".claude/CLAUDE.md"})
         self.assertNotIn("sub/CLAUDE.md", paths)
         skill_items = cats["skill_catalog"]["items"]
         self.assertEqual(len(skill_items), 1)
@@ -360,13 +352,15 @@ class EvergreenTokenTest(Case):
         self.assertTrue(report["evergreen"]["high_impact"])
         self.assertEqual(report["evergreen"]["status"], "fail")
 
-    def test_unreadable_always_loaded_file_is_skipped_not_pass(self):
+    def test_unreadable_always_loaded_file_is_inconclusive_not_pass(self):
         link = self.fx.root / "CLAUDE.md"
         link.symlink_to(self.fx.root / "missing.md")
         write(self.fx.root / ".claude" / "rules" / "ok.md", "fine")
         proc, report = self.fx.inventory("--no-user")
         self.assert_pristine(proc)
-        self.assertEqual(report["evergreen"]["status"], "skipped")
+        self.assertEqual(report["evergreen"]["status"], "inconclusive")
+        self.assertTrue(report["evergreen"]["total_is_partial"])
+        self.assertEqual(report["evergreen"]["categories"]["rules"]["tokens"], 1)
         self.assertIsNone(report["evergreen"]["over_budget"])
         self.assertIsNone(report["evergreen"]["high_impact"])
         self.assertNotEqual(report["evergreen"]["status"], "pass")
@@ -378,9 +372,10 @@ class EvergreenTokenTest(Case):
         skill.parent.mkdir(parents=True)
         skill.symlink_to(self.fx.root / "missing-skill.md")
         _, report = self.fx.inventory("--no-user")
-        self.assertEqual(report["evergreen"]["status"], "skipped")
-        self.assertEqual(report["skill_catalog"]["status"], "skipped")
-        self.assertNotEqual(report["skill_catalog"]["status"], "pass")
+        self.assertEqual(report["evergreen"]["status"], "inconclusive")
+        # A broken SKILL.md link loads nothing, so it is reported under skipped, not counted.
+        self.assertIn("broken symlink", json.dumps(report["skipped"]))
+        self.assertEqual(report["skill_catalog"]["always_loaded_count"], 0)
 
     def test_rule_secrets_are_counted_but_not_printed(self):
         secret = "sk-abcdefghijklmnopqrstuvwxyz"
@@ -540,7 +535,7 @@ class SkillInvocationTest(Case):
         self.assertEqual(report["sessions"], 0)
         self.assertIn("correction mining skipped", report["note"])
         invocations = report["skill_invocations"]
-        self.assertEqual(invocations["status"], "skipped")
+        self.assertEqual(invocations["status"], "inconclusive")
         self.assertNotEqual(invocations["status"], "pass")
         self.assertEqual(invocations["rare"], [])
         self.assertEqual(invocations["by_skill"], [])
@@ -705,7 +700,7 @@ class SkillInvocationTest(Case):
         self.assertEqual(by_name["alpha"]["sessions"], 1)
         self.assertEqual(report["skill_invocations"]["rare"], [])
 
-    def test_user_skill_is_rare_only_when_the_user_catalog_is_included(self):
+    def test_user_skill_is_never_judged_rare_from_one_projects_sessions(self):
         write(
             self.fx.home / ".claude" / "skills" / "extra" / "SKILL.md",
             "---\nname: extra\ndescription: x\n---\n",
@@ -715,10 +710,11 @@ class SkillInvocationTest(Case):
         _, without = self.fx.mine("--no-user")
         self.assertEqual(without["skill_invocations"]["rare"], [])
         _, with_user = self.fx.mine()
-        self.assertEqual(
-            [item["name"] for item in with_user["skill_invocations"]["rare"]],
-            ["extra"],
-        )
+        invocations = with_user["skill_invocations"]
+        self.assertEqual(invocations["rare"], [])
+        self.assertEqual(invocations["user_skills_not_judged"], ["extra"])
+        row = next(r for r in invocations["by_skill"] if r["name"] == "extra")
+        self.assertEqual(row["scope"], "user")
 
     def test_cluster_recommendation_names_are_sorted(self):
         self._skill("zeta")
@@ -753,8 +749,95 @@ class SkillInvocationTest(Case):
         self.assertTrue(all(not c["repeated"] for c in non))
 
 
+def can_symlink():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.symlink(tmp, os.path.join(tmp, "probe"))
+            return True
+        except (OSError, NotImplementedError):
+            return False
+
+
+class ClaudeContextTest(Case):
+    def test_imports_pull_in_agents_md_once_and_skip_code(self):
+        write(self.fx.root / "CLAUDE.md", "See @AGENTS.md and @AGENTS.md\n`@docs/x.md`\n```\n@docs/y.md\n```\n")
+        write(self.fx.root / "AGENTS.md", "a" * 40 + "\n@docs/deep.md\n")
+        write(self.fx.root / "docs" / "deep.md", "d" * 8)
+        write(self.fx.root / "docs" / "x.md", "x" * 400)
+        write(self.fx.root / "docs" / "y.md", "y" * 400)
+        proc, report = self.fx.inventory("--no-user")
+        self.assert_pristine(proc)
+        items = report["evergreen"]["categories"]["root_instructions"]["items"]
+        by_path = {i["path"]: i for i in items}
+        self.assertEqual(set(by_path), {"CLAUDE.md", "AGENTS.md", "docs/deep.md"})
+        self.assertEqual(by_path["AGENTS.md"]["imported_by"], "CLAUDE.md")
+        self.assertEqual(by_path["docs/deep.md"]["imported_by"], "AGENTS.md")
+
+    @unittest.skipUnless(can_symlink(), "this platform cannot create symlinks")
+    def test_import_outside_scope_is_not_read(self):
+        outside = Path(self.fx.tmp.name) / "elsewhere.md"
+        write(outside, "o" * 4000)
+        write(self.fx.root / "CLAUDE.md", f"@{outside}\n")
+        proc, report = self.fx.inventory("--no-user")
+        self.assert_pristine(proc)
+        self.assertEqual(report["evergreen"]["total_tokens"], estimate_tokens(f"@{outside}\n"))
+        self.assertIn("outside scope", json.dumps(report["skipped"]))
+
+    @unittest.skipUnless(can_symlink(), "this platform cannot create symlinks")
+    def test_symlinked_skill_counts_in_catalog_and_invocations(self):
+        # The npx skills add layout from 0.1.1 must reach the 0.2.0 measurements too.
+        write(self.fx.root / ".agents" / "skills" / "linked" / "SKILL.md",
+              "---\nname: linked\ndescription: d\n---\n")
+        (self.fx.root / ".claude" / "skills").mkdir(parents=True)
+        os.symlink("../../.agents/skills/linked", self.fx.root / ".claude" / "skills" / "linked")
+        _, report = self.fx.inventory("--no-user")
+        self.assertEqual(report["skill_catalog"]["always_loaded_count"], 1)
+        self.assertEqual(report["evergreen"]["categories"]["skill_catalog"]["items"][0]["name"], "linked")
+        write(self.fx.sessions / "s0.jsonl", "")
+        _, mined = self.fx.mine("--no-user")
+        self.assertEqual([r["name"] for r in mined["skill_invocations"]["rare"]], ["linked"])
+
+    def test_unreadable_file_does_not_hide_a_measured_overrun(self):
+        write(self.fx.root / "CLAUDE.md", "c" * 80000)
+        if can_symlink():
+            (self.fx.root / "CLAUDE.local.md").symlink_to(self.fx.root / "missing.md")
+        _, report = self.fx.inventory("--no-user")
+        self.assertEqual(report["evergreen"]["status"], "fail")
+        self.assertEqual(report["evergreen"]["total_is_partial"], can_symlink())
+        self.assertTrue(report["evergreen"]["high_impact"])
+
+
+class ScoreDerivationTest(Case):
+    def score(self, *extra, sessions=None):
+        inv = Path(self.fx.tmp.name) / "inv.json"
+        _, report = self.fx.inventory("--no-user")
+        inv.write_text(json.dumps(report), encoding="utf-8")
+        findings = Path(self.fx.tmp.name) / "findings.json"
+        findings.write_text(json.dumps({"findings": []}), encoding="utf-8")
+        args = [str(inv), str(findings)]
+        if sessions is not None:
+            ses = Path(self.fx.tmp.name) / "ses.json"
+            ses.write_text(json.dumps(sessions), encoding="utf-8")
+            args.append(f"--sessions={ses}")
+        return load_json(run_script(SCORE, args, self.fx.home))
+
+    def test_measured_overrun_fails_check_3_without_a_finding(self):
+        write(self.fx.root / "CLAUDE.md", "c" * 40000)
+        self.assertEqual(self.score()["checks"]["3"]["status"], "fail")
+
+    def test_sixteen_skills_fail_check_4_without_a_finding(self):
+        for i in range(16):
+            write(self.fx.root / ".claude" / "skills" / f"s{i}" / "SKILL.md",
+                  f"---\nname: s{i}\ndescription: x\n---\n")
+        self.assertEqual(self.score()["checks"]["4"]["status"], "fail")
+
+    def test_rules_only_budget_is_measured_without_instruction_files(self):
+        write(self.fx.root / ".claude" / "rules" / "a.md", "rule")
+        self.assertEqual(self.score()["checks"]["3"]["status"], "pass")
+
+
 class DocsTest(unittest.TestCase):
-    def test_docs_cover_the_three_checks_and_skipped_is_not_pass(self):
+    def test_docs_cover_the_three_checks_and_inconclusive_is_not_pass(self):
         skill = (REPO / "skills" / "harness-audit" / "SKILL.md").read_text(encoding="utf-8")
         checks = (REPO / "skills" / "harness-audit" / "references" / "checks.md").read_text(encoding="utf-8")
         readme = (REPO / "README.md").read_text(encoding="utf-8")
@@ -769,7 +852,9 @@ class DocsTest(unittest.TestCase):
         self.assertIn("1%", checks)
         self.assertIn("ceil(chars/4)", checks)
         self.assertIn("index/catalog", checks)
-        self.assertRegex(checks, r"[Ss]kipped is not a pass")
+        self.assertRegex(checks, r"[Ii]nconclusive is not a pass")
+        self.assertIn("this skill's own", checks)
+        self.assertIn("this skill's own", readme)
         self.assertIn("x/6", skill)
         self.assertIn("0.2.0", changelog)
         self.assertIn("0.2.0", plugin)

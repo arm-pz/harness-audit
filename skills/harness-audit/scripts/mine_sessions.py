@@ -16,6 +16,7 @@ from collections import Counter
 from pathlib import Path
 
 from common import catalog_for, invocation_report, skill_name_from_input
+from inventory import Scope, find_files
 
 CUE = re.compile(
     r"^\s*(no\b|nope|don'?t|do not|stop|wrong|that'?s not|not what|"
@@ -95,6 +96,16 @@ def cluster(items, threshold=0.3):
     return groups
 
 
+def skill_paths(root: Path, include_user: bool):
+    """The same skills inventory.py lists, symlinked installs included, within the same scope."""
+    home = Path.home()
+    scope = Scope([root] + ([home / ".claude", home / ".agents"] if include_user else []))
+    paths = find_files(root / ".claude" / "skills", "SKILL.md", scope)
+    if include_user:
+        paths += find_files(home / ".claude" / "skills", "SKILL.md", scope)
+    return paths
+
+
 def main() -> int:
     argv = sys.argv[1:]
     if not argv or argv[0].startswith("--"):
@@ -168,7 +179,7 @@ def main() -> int:
     ranked.sort(key=lambda r: (r["repeated"], r["count"], r["sessions"]), reverse=True)
     result["clusters"] = ranked[:top]
     result["tool_calls"] = dict(tools.most_common())
-    _evergreen, _skill_catalog, catalog = catalog_for(root, include_user)
+    _evergreen, _skill_catalog, catalog = catalog_for(root, skill_paths(root, include_user))
     result["skill_invocations"] = invocation_report(len(files), skill_calls, catalog)
     json.dump(result, sys.stdout, indent=2)
     print()

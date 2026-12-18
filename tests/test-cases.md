@@ -32,8 +32,23 @@ Judged by hand from the descriptions of harness-audit, portable-harness, consist
 Automated as `python -m unittest tests.test_harness_audit`.
 
 - `inventory.py` on a fixture repo (140-line CLAUDE.md, 1 hook, 3 MCP servers, 1 rules file): totals correct.
-- Evergreen tokens are `ceil(chars/4)`, summed from the root instruction file, always-applied rules, skill names and descriptions (not bodies), and MCP entries (not env values). Nested instruction files, path-scoped rules, on-demand child skills and `disable-model-invocation` skills are excluded. Over 8,000 tokens fails; over 16,000 is high impact; an unreadable always-loaded file is `skipped`, not pass.
-- Flat catalog: 15 peer skills pass; 16 fail with an index/catalog recommendation. An index that points at its children keeps those children out of the always-loaded count. A reference cycle does not hide both skills.
-- `mine_sessions.py` counts `Skill` calls by skill name alongside tool counts. Always-loaded skills at 0 invocations, or under 1% of sessions, are flagged; exactly 1% is not. Fewer than 10 sessions downgrades the action to `trial-remove`. Two or more rare skills recommend one index/catalog skill loaded on demand. No transcripts: status `skipped`, rare list empty.
+- `mine_sessions.py` on 4 fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; tool counts correct; a missing sessions folder returns a skip note with exit 0.
+- `inventory.py` scope (`tests/test_inventory.py`, 5 more cases): an out-of-scope linked folder, linked files and a linked rules folder are listed as skipped and never opened (their targets are FIFOs, so a read would hang the test); `--allow` adds a root; a global install linked from `~/.agents/skills` is counted. All five fail or hang on the previous commit.
+- `inventory.py` edge cases from review (`tests/test_inventory.py`, 7 cases): skill folders named `build`, `dist`, `bin`, `target`, `vendor` count; `node_modules` in a skill is skipped; a linked `.claude/skills` folder and a linked `SKILL.md` count with `linked_to`; a broken link is skipped and reported; two links to one skill count twice; a link inside `.claude` is marked. Three of these fail on 86d1bef and one errors.
+- `inventory.py` symlinks (`tests/test_inventory.py`, 4 cases): a skill linked from `.agents/skills/` the way `npx skills add` installs it counts as 1 with `linked_to`; a plain skill has no `linked_to`; a symlinked rules folder is read; a symlink loop is visited once. The linked-skill case fails on 0.1.0 and passes on 0.1.1.
+
+## Scoring cases (run, tests/test_score.py)
+
+- Empty inventory with mining skipped: 0/6 (6 inconclusive), check 4 reason "no MCP servers or skills to assess".
+- The arm-pz/caffeinity-skills run of 2026-11-13 (one skill, no instruction files or rules, one session, a `handoff` under check 4): 0/6 (5 inconclusive), not the 5/6 it reported under 0.1.0.
+- Tools present, mining skipped, no finding: check 4 inconclusive ("tool usage not checked"); a static `merge` finding still fails it.
+- Full harness, 12 sessions, no findings: 6/6. A `trial-remove` costs no point. A findings file can add an inconclusive reason but not clear a derived one.
+
+## Evergreen, catalog and invocation cases (run, tests/test_harness_audit.py)
+
+- Evergreen tokens are `ceil(chars/4)`, summed from the root files Claude Code loads (`CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`, user `~/.claude/CLAUDE.md`) and their in-scope `@imports`, always-applied rules, and skill names and descriptions (not bodies). AGENTS.md, GEMINI.md and the like are excluded unless imported; an import in inline code or a code fence is ignored; an import outside scope is not read. Nested instruction files, path-scoped rules, on-demand child skills and `disable-model-invocation` skills are excluded. MCP is `not-measured`. Over 8,000 tokens fails; over 16,000 is high impact; an unreadable file gives a partial total that is `inconclusive` unless it already fails.
+- Flat catalog: 15 peer skills pass; 16 fail with an index/catalog recommendation. An index that points at its children keeps those children out of the always-loaded count. A reference cycle does not hide both skills. A skill installed by symlink (`npx skills add`) counts in the catalog and the invocation rate.
+- `mine_sessions.py` counts `Skill` calls by skill name alongside tool counts. Always-loaded project skills at 0 invocations, or under 1% of sessions, are flagged; exactly 1% is not. User-level skills are listed under `user_skills_not_judged`. Fewer than 10 sessions downgrades the action to `trial-remove`. Two or more rare skills recommend one index/catalog skill loaded on demand. No transcripts: status `inconclusive`, rare list empty.
+- `score.py` fails check 3 on a measured overrun and check 4 on a catalog over 15 even with no finding; a rules-only budget is measured without instruction files.
 - `mine_sessions.py` on fixture sessions: a correction repeated 3× across 3 sessions is marked `repeated`; a 2× one is not; a missing sessions folder returns a skip note with exit 0.
-- Secret masking: an API key in correction text appears as `[masked]`; rule text and MCP env values are counted or omitted without being printed.
+- Secret masking: API key, GitHub token and email in correction text appear as `[masked]` in both examples and shared terms; zero raw secrets in output; rule text is counted without being printed.

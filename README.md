@@ -24,11 +24,11 @@ Ask it things like:
 | Unenforced prose | MUST/NEVER rules nothing checks | The smallest hook, lint rule or test that does |
 | Drift | Paths, commands and packages named in docs that don't exist | Corrected line |
 
-The report ends with a score out of 6, what was kept on purpose, and what wasn't checked. A check that did not run is skipped. Skipped is not a pass, and it does not earn a point.
+The report ends with a score out of 6 that counts only checks with something to examine (`x/6 (n inconclusive)`, computed by `score.py`), what was kept on purpose, and what wasn't checked. Inconclusive is not a pass, and it does not earn a point.
 
-Two scripts do the deterministic work. `inventory.py` lists the harness and estimates always-loaded (evergreen) tokens as `ceil(chars/4)` for the root instruction file, always-applied rules, skill names and descriptions, and MCP server entries. `mine_sessions.py` clusters correction-style messages, counts tool calls from `~/.claude/projects/`, and counts which skill each `Skill` tool call invoked. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. MCP env values are left out of the token estimate and the report. Both scripts, and the shared `common.py` they import, use the Python standard library only.
+Three scripts do the deterministic work, with a shared `common.py`. `inventory.py` lists the harness, following symlinks only within the project, `~/.claude` and `~/.agents`, and estimates the always-loaded (evergreen) tokens Claude Code reads on every turn as `ceil(chars/4)`: root CLAUDE.md files and their `@imports`, always-applied rules, and skill names and descriptions. `mine_sessions.py` clusters correction-style messages, counts tool calls from `~/.claude/projects/`, and counts which skill each `Skill` tool call invoked. `score.py` turns findings and these measurements into the score. Secrets in session text (API keys, tokens, JWTs, passwords, emails) are masked before anything is printed. All use the Python standard library only.
 
-Evergreen skill tokens count the name and description of every skill the model sees on every turn. A skill becomes on demand when an always-loaded index lists it (`skills`, `children` or `catalog` in frontmatter, or a markdown link to its `SKILL.md`). Those children drop out of the evergreen total, which is the saving a hierarchical catalog is for. The budget is 8,000 tokens (16,000 is high impact). A flat catalog of more than 15 always-loaded skills is a finding, as is an always-loaded skill invoked in under 1% of mined sessions or never invoked. Two or more of those rare skills should collapse into one index/catalog skill loaded on demand.
+Evergreen skill tokens count the name and description of every skill the model sees on every turn. A skill becomes on demand when an always-loaded index lists it (`skills`, `children` or `catalog` in frontmatter, or a markdown link to its `SKILL.md`). Those children drop out of the evergreen total, which is the saving a hierarchical catalog is for. The budget is 8,000 tokens (16,000 is high impact), this skill's own choice. A flat catalog of more than 15 always-loaded skills is a finding, as is an always-loaded project skill invoked in under 1% of mined sessions or never invoked. Two or more of those rare skills should collapse into one index/catalog skill loaded on demand.
 
 ## Not for
 
@@ -61,23 +61,30 @@ harness-audit/
 │       └── scripts/
 │           ├── common.py         # token estimate, catalog, invocation rate
 │           ├── inventory.py
-│           └── mine_sessions.py
+│           ├── mine_sessions.py
+│           └── score.py
 └── tests/
     ├── evals.json
-    ├── test_harness_audit.py     # unittest suite for the scripts
-    └── test-cases.md
+    ├── test-cases.md
+    ├── test_harness_audit.py # evergreen, catalog, invocation rate, scoring
+    ├── test_inventory.py     # symlinks, scope, edge cases
+    └── test_score.py         # pass / fail / inconclusive
 ```
 
 ## Credits
 
-The six practices come from u/Marmelab's r/ClaudeAI post "How to build a harness that actually improves your agent", a review of 57 publications on coding-agent harnesses. The evergreen budget, the under-1% invocation rate and the 15-skill catalog threshold follow Perplexity Frontier Research, 17 Dec 2026, ["The emerging computer architecture of intelligence"](https://www.perplexity.ai/hub/blog/intelligence-architecture).
+The six practices come from u/Marmelab's r/ClaudeAI post "How to build a harness that actually improves your agent", a review of 57 publications on coding-agent harnesses. The under-1% invocation rate and the 15-skill catalog threshold follow Perplexity Frontier Research, 17 Dec 2026, ["The emerging computer architecture of intelligence"](https://www.perplexity.ai/hub/blog/intelligence-architecture), which reports a median catalog cut from 41 skills to 15, skills loaded everywhere but invoked in under 1% of sessions, and an evergreen cut of over 10,000 tokens. The 8,000 and 16,000 token budgets are this skill's own, not Perplexity's.
 
 ## Test results
 
-Version 0.2.0: `python -m unittest tests.test_harness_audit` covers inventory totals, evergreen token categories and the 8,000/16,000 boundaries, flat catalogs and index children, skill-invocation rates (including the 1% and 10-session edges), unreadable files reported as skipped rather than pass, repeated-correction clustering, and secret masking. Trigger cases are judged by hand from the descriptions, not run in a live agent.
+Version 0.2.0: `python -m unittest discover -s tests` runs the inventory, scoring and harness-audit suites. They cover evergreen token categories and the 8,000/16,000 boundaries, Claude-only root files and `@imports`, flat catalogs and index children, skill-invocation rates (including the 1% and 10-session edges, and user-level skills left unjudged), partial totals when a file can't be read, symlinked skills reaching every measurement, and score derivation. Trigger cases are judged by hand from the descriptions, not run in a live agent.
+
+Version 0.1.1: `python -m unittest discover -s tests` runs 23 tests, all passing (16 inventory, 7 scoring). The inventory tests cover symlinked skills, scope limits and the edge cases from review; the scoring tests cover empty inventories and skipped session mining. Trigger cases are unchanged from 0.1.0.
+
+Version 0.1.0: script tests pass on fixture repos and sessions (inventory totals, repeated-correction clustering, skip on missing sessions, secret masking); 10 trigger cases judged by hand from the descriptions, not run in a live agent.
 
 ## Known limits
 
 Correction detection works on wording ("no, don't…", "actually…", "you forgot…"), so it misses corrections phrased as plain new instructions and can catch ordinary messages that start the same way. The agent reads each cluster before calling it a finding. The scripts haven't yet been run on real transcripts, Windows paths, or user-level config, so check one run on your machine first.
 
-Evergreen tokens are `ceil(chars/4)`, an estimate rather than a model tokenizer. A child skill drops out of that estimate only when an always-loaded index points at it. A runtime that still injects every `SKILL.md` description will not see the saving until it actually loads children on invocation. Env values on MCP servers are omitted on purpose: they are credentials, and they are not the tool schema the model sees.
+Evergreen tokens are `ceil(chars/4)`, an estimate rather than a model tokenizer. MCP tool schemas are not measured: they come from the running server. A child skill drops out of that estimate only when an always-loaded index points at it. A runtime that still injects every `SKILL.md` description will not see the saving until it actually loads children on invocation.

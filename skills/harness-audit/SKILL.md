@@ -27,27 +27,37 @@ Scripts live in this skill's `scripts/` folder. Write their output to a temporar
 
     python <skill-dir>/scripts/inventory.py <project-root> > <tmp>/inventory.json
 
-Lists instruction files, `.claude/` rules, settings, hooks, MCP servers, permissions, skills, commands, agents and lint/CI config, at project and user level (`--no-user` to skip `~/.claude`). It also writes `evergreen` (always-loaded token estimates by category, plus the total) and `skill_catalog` (flat list versus an index of on-demand children). Read the files it lists and those two objects; do not rely on the counts alone.
+Lists instruction files, `.claude/` rules, settings, hooks, MCP servers, permissions, skills, commands, agents and lint/CI config, at project and user level (`--no-user` to skip `~/.claude`). It also writes `evergreen` (tokens Claude Code loads every turn, by category, plus the total; other agents' files and MCP schemas are listed as excluded or not measured) and `skill_catalog` (flat list versus an index of on-demand children). Read the files it lists and those two objects; do not rely on the counts alone.
+
+Symlinked folders are followed within scope (the project, and unless `--no-user`, `~/.claude` and `~/.agents`; add a root with `--allow=<dir>`), so a skill installed with `npx skills add` is counted. A link whose target is outside scope is never opened: it is listed under `skipped`, and goes under "Not checked". `linked_to` shows where a file reached through a symlink really lives. Two links to the same skill are both listed, since the agent loads it under both names; spot those by a shared `linked_to`, because the script does not compare skill names. Inside skill, rule, command and agent folders only `.git` and `node_modules` are skipped. Hooks only come from `settings.json` and `settings.local.json`: hooks from plugins, managed settings or the runtime are not listed, so name them under "Not checked" when you know they exist.
 
 ### 2. Mine sessions
 
     python <skill-dir>/scripts/mine_sessions.py <project-root> > <tmp>/sessions.json
 
-Reads `~/.claude/projects/<encoded-project-path>/*.jsonl` (override with `--sessions-dir`), clusters user messages that read like corrections, counts tool calls by name, and records each `Skill` tool call under `skill_invocations` (which skill, how many calls, how many sessions). `--no-user` skips `~/.claude` skills when deciding which skills are always loaded. If it finds no sessions, `skill_invocations.status` is `skipped`. Record that. Check 1 and the skill-invocation rate did not run, so neither can pass. Run the file-based checks from the files.
+Reads `~/.claude/projects/<encoded-project-path>/*.jsonl` (override with `--sessions-dir`), clusters user messages that read like corrections, counts tool calls by name, and records each `Skill` tool call under `skill_invocations` (which skill, how many calls, how many sessions). `--no-user` skips `~/.claude` skills when deciding which skills are always loaded. Skill invocations use the same scoped, symlink-following skill list as the inventory. User-level skills are listed under `user_skills_not_judged`, never flagged, since only this project's sessions are mined. If it finds no sessions, `skill_invocations.status` is `inconclusive`. Record that. Check 1 and the skill-invocation rate did not run, so neither can pass. Run the file-based checks from the files.
 
 The script finds candidates by wording. Read the top clusters and decide which are real repeated corrections and which are ordinary conversation.
 
 ### 3. Run the six checks
 
-Open `references/checks.md` and apply each check. It holds the thresholds, what counts as evidence, the action for each finding type and the scoring rule. Check 3 includes the evergreen token budget. Check 4 includes the skill-invocation rate and the flat-catalog size. Cite those script fields as `[check: evergreen-budget]`, `[check: skill-invocation-rate]` and `[check: flat-catalog]`. A skipped measurement is not a pass, and its check does not earn a point. The score stays x/6.
+Open `references/checks.md` and apply each check. It holds the thresholds, what counts as evidence, the action for each finding type and the scoring rule. Check 3 includes the evergreen token budget. Check 4 includes the skill-invocation rate and the flat-catalog size. Cite those script fields as `[check: evergreen-budget]`, `[check: skill-invocation-rate]` and `[check: flat-catalog]`. An inconclusive measurement is not a pass, and its check does not earn a point; `score.py` derives that, and also fails check 3 or 4 when the scripts measured an overrun. The score stays x/6.
 
-### 4. Write the report
+### 4. Score
+
+Write each finding's check number and action to `findings.json`, then:
+
+    python <skill-dir>/scripts/score.py <tmp>/inventory.json <tmp>/findings.json [--sessions=<tmp>/sessions.json]
+
+Leave out `--sessions` if mining was skipped. Use its `line` for the Score line and its inconclusive reasons under "Not checked". Do not adjust the score by hand.
+
+### 5. Write the report
 
 Findings ranked by impact (context saved or failures prevented), highest first:
 
     # Harness audit — <project>
     Scope: <files read> · <N sessions mined | session mining skipped: reason>
-    Score: <x>/6 checks passing
+    Score: <x>/6 checks passing (<n> inconclusive)
 
     ## Findings
     ### 1. <one-line finding>  [check: <name>] [action: delete | trial-remove | enforce | add-rule | merge | remove-tool | handoff]
@@ -62,7 +72,7 @@ Findings ranked by impact (context saved or failures prevented), highest first:
 
 Put diffs in fenced `diff` blocks. New hooks or scripts go in full.
 
-### 5. Apply on approval
+### 6. Apply on approval
 
 Ask which findings to apply, by number. Apply only those. Then re-run `inventory.py` and show before and after: instruction-file lines, evergreen tokens by category, hooks, MCP servers, always-loaded skills. Suggest a re-audit after the next big model, dependency or workflow change.
 
