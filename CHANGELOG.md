@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.2.1 (2026-12-26)
+- Shortened the SKILL.md description from 1,110 to 938 characters; the limit is 1,024. Same triggers and handoffs.
+
 ## 0.2.0 (2026-12-18)
 - Evergreen token budget on check 3. `inventory.py` reports `ceil(chars/4)` for what Claude Code loads on every turn: the project `CLAUDE.md`, `CLAUDE.local.md` and `.claude/CLAUDE.md` (or `AGENTS.md` and `.claude/AGENTS.md` as the Project instructions setting decides, reported as `evergreen.instruction_profile`), the user `~/.claude/CLAUDE.md`, files they pull in with `@imports` (in scope only, at most four hops), always-applied rules, and always-loaded skill names and descriptions. Per category and as a total. Over 8,000 tokens is a finding; over 16,000 is high impact. These budgets are this skill's own choice.
 - AGENTS.md counts by default only when the project has no CLAUDE.md, `.claude/CLAUDE.md` or CLAUDE.local.md; the setting can read both or neither, and a file loaded twice counts once. Other agents' files (GEMINI.md, `.cursorrules` and the rest) stay out unless imported.

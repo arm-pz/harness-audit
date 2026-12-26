@@ -969,8 +969,8 @@ class DocsTest(unittest.TestCase):
         self.assertIn("this skill's own", checks)
         self.assertIn("this skill's own", readme)
         self.assertIn("x/6", skill)
-        self.assertIn("0.2.0", changelog)
-        self.assertIn("0.2.0", plugin)
+        self.assertIn("0.2.1", changelog)
+        self.assertIn("0.2.1", plugin)
         self.assertIn("evergreen", cases.lower())
         self.assertIn("Perplexity", readme)
 
